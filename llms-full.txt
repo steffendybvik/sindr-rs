@@ -1623,7 +1623,7 @@ These are gaps a SPICE user would reasonably expect. They are plausible addition
 #### Netlist & ecosystem
 
 - **SPICE netlist import: partial.** The `spice` feature (`sindr::spice`, on by default) parses a practical subset of SPICE3f5 decks — R, L, C, V, I, D, Q, M, J, B (behavioural, with the `VALUE` form of E/G and the `POLY` form of E/G/F/H), X, linear E/G/F/H, K (two coupled inductors; no three-winding coupling), plus `.subckt`, `.global`, `.model`, `.tran`, `.dc`, `.ac`, `.tf`, `.sens`, `.noise`, `.pz`, `.meas`, `.four`, `.op`, `.ic`, `.nodeset`, `.options`, `.param`, `.include`, `.lib` — into a `Circuit`. `.control` … `.endc` blocks, ngspice's scripts, are skipped (one left without `.endc` is refused in strict mode), and nothing after the deck's `.end` is read. `.options` reads `RELTOL`, `VNTOL`, `TRTOL` and `ITL1`; any other option is rejected in strict mode and ignored with a warning in lenient mode. V and I lines take `[DC] v`, `AC [mag [phase]]` and a `PULSE`/`SIN`/`PWL` waveform in any order; `ParsedNetlist::ac_config` drives `.ac` from the one V line with an `AC` spec, so a deck with an `AC` spec on an I line or on several sources needs its `AcConfig` set by hand (AC analysis drives a single voltage source). Full SPICE3 coverage and the `TABLE`/`LAPLACE` forms of E/G/F/H are **not** implemented. `.model` cards are read only for what sindr's models have: `IS`, `N`, `RS`, `CJO`, `VJ`, `M`, `FC`, `TT`, `BV`, `IBV`, `KF`, `AF`, `EG`, `XTI` on diodes and `IS`, `BF`, `BR`, `NF`, `NR`, `VAF`, `KF`, `AF`, `EG`, `XTI` on BJTs. `EG` and `XTI` set how `IS` follows temperature, as SPICE's `IS(T)`; `TNOM` is read only at 27 °C, the temperature sindr's values are at. Temperature moves `IS` and the thermal voltage only: `VJ`, `CJO` and `BF` (`XTB`) stay at their 27 °C values. Anything else (BJT junction capacitance, Gummel–Poon high-injection terms) is rejected in strict mode and ignored with a warning in lenient mode. Vendor model libraries that rely on BSIM / Gummel-Poon model cards remain unreachable.
-- **SPICE netlist export: partial.** `sindr::spice::to_netlist` writes R, L, C, V, I, D, Q, M, J, B, E, G, F, H and transformers (as L–L–K), plus exact equivalents for switches, fuses, potentiometers, photoresistors, thermistors, LEDs and Schottky diodes, and crystals, ferrite beads, SPDT switches, digital pins, logic gates and DC motors as the parts they're solved as. A MOSFET with flicker noise, IGBT, zener, op-amp, comparator, relay, photodiode, varactor, regulator, switching regulator, battery and a saturating inductor or transformer have no export, and neither does a BJT away from 27 °C or with parasitic capacitances; a diode, LED or Schottky away from 27 °C is written with `temp=` on its D line. No analysis cards or `AC` specs are written. sindr's parser reads every line it writes back.
+- **SPICE netlist export: partial.** `sindr::spice::to_netlist` writes R, L, C, V, I, D, Q, M, J, B, E, G, F, H and transformers (as L–L–K), plus exact equivalents for switches, fuses, potentiometers, photoresistors, thermistors, LEDs and Schottky diodes, and crystals, ferrite beads, SPDT switches, digital pins, logic gates and DC motors as the parts they're solved as. A MOSFET with flicker noise, IGBT, zener, op-amp, comparator, relay, photodiode, varactor, regulator, switching regulator, battery and a saturating inductor or transformer have no export, and neither does a BJT away from 27 °C or with parasitic capacitances; a diode, LED or Schottky away from 27 °C is written with `temp=` on its D line. No analysis cards or `AC` specs are written. An ideal PULSE edge or zero width is written as a trillionth of the waveform's longest time, since SPICE reads a 0 there as TSTEP or TSTOP. A blue LED's IS (2.7e-29) is below the 1e-28 ngspice clamps a diode's IS to, so its deck solves about 3 % off in ngspice. sindr's parser reads every line it writes back.
 - **Hierarchy: definitions with evaluated values only.** `Circuit` has blocks (each with optional variants of its body, which an instance picks), instances, global nets and part data, and the `spice` parser keeps `.subckt` structure. Blocks hold evaluated values, not parameter expressions, so a subckt whose instances bind different `.param`s becomes one block per distinct body (`name`, `name_2`, …). Reference designators are per block definition, with no per-instance annotation.
 - **Model cards: Shockley and Ebers–Moll subsets only.** `Diode` and `Bjt` take a `DiodeModel` / `BjtModel` (which a SPICE `.model` card fills in), but there are no BSIM / Gummel-Poon / VBIC / HICUM models, MOSFET and JFET take level-1 `NMOS`/`PMOS` and `NJF`/`PJF` cards (a JFET's `VTO`, `BETA` and gate capacitances `CGS`, `CGD`, `PB`, `M`, `FC`), and the other devices take only their Rust parameter structs. A manufacturer card matches sindr's behaviour only when it uses no parameters beyond those. A diode's charge sits across its terminals in transient, at the junction voltage the diode current sets across RS; the drop the charging current itself makes across RS is left out, which matters only for large RS. AC is exact (RS in series with the junction). CJO and VJ don't scale with temperature, and the reverse leakage between 0 and breakdown is Shockley's `−IS` rather than ngspice's cubic. The BJT's Early effect (`VAF`) is `ic·(1 + vce/VAF)`, not SPICE's Gummel–Poon base charge, and `VAR` isn't modelled.
 - **Behavioural sources are expressions, not a device language.** `CircuitElement::Behavioural` (SPICE's `B`) is one voltage or current set by an expression of node voltages, branch currents and time. There is no Verilog-A, no internal state or charge (`ddt`, `idt`), and no XSPICE code models; a new device with its own state means writing a Rust companion model. Steps and comparisons in an expression have zero slope, so a hard switch can stall Newton where a smooth one (`tanh`) converges. An expression has no device limiting (SPICE's `pnjlim`): an exponential written as a `B` source is reached by halving steps that overflow and then source stepping, so it takes more iterations than the built-in diode, and an expression's value is good to the solver's `reltol` rather than to rounding.
@@ -10654,7 +10654,7 @@ Per-element mapping rules:
   `RawWaveform` (PULSE / SIN / PWL) into `crate::Waveform`. SPICE's
   `td/tr/tf/pw/period` for PULSE map directly, missing ones defaulting
   as in ngspice (`td` 0, `tr`/`tf` the `.tran` TSTEP, `pw`/`per` its
-  TSTOP). SIN becomes a `Waveform::Sine`, or a `Waveform::DampedSine`
+  TSTOP), and so do those given as 0. A SIN frequency of 0 is 1/TSTOP. SIN becomes a `Waveform::Sine`, or a `Waveform::DampedSine`
   when it has a delay `td` or a damping `theta`; its phase is in degrees,
   as in ngspice.
 * **D** — look up `.model`; kind must be `D`. Other kinds raise
@@ -11041,7 +11041,10 @@ pub enum ExportError {
 /// A source's waveform and its static value are written as one waveform:
 /// SPICE ignores a `DC` value during a transient, where sindr adds it.
 /// Square, triangle and PWM waves become the `PULSE` that traces the same
-/// wave; a sine's phase becomes `SIN`'s phase, in degrees.
+/// wave; a sine's phase becomes `SIN`'s phase, in degrees. SPICE reads a
+/// `PULSE` edge or width of 0 as TSTEP or TSTOP, so an ideal one is written
+/// as a trillionth of the waveform's longest time, and a sine of frequency 0
+/// as its constant value.
 ///
 /// sindr's parser reads every line written here back.
 ///
@@ -11358,10 +11361,12 @@ expression or after `(`), so `{-2^2}` is −4 and `{2^-2}` is 0.25, but a
 minus right after another operator negates its operand first, so
 `{2*-3^2}` is 18 and `{1 - -3^2}` is −8, as in ngspice 47's `.param`.
 `B` sources differ, in ngspice and in sindr alike: every unary minus
-there is looser than `^`, so `V=2*-3^2` is −18. sindr's `^` is
-right-associative, unlike ngspice's: `{2^3^2}` is 512 (ngspice 64), and
-`{2^-3^2}` is 2^−9 (ngspice (2^−3)^2).
-Expressions may nest at most 256 levels deep. A value that evaluates to NaN or ±∞ (`1e400`,
+there is looser than `^`, so `V=2*-3^2` is −18 and `V=2^-3^2` is 2^−9.
+`^` groups to the left in both, as in ngspice: `{2^3^2}` is 64 and
+`{2^-3^2}` is (2^−3)^2. A `.param` value may also be written without
+braces (`.param p = -2^2`), and `gnd` is ground, the same net as `0`.
+Expressions may nest at most 256 levels deep, each operator of a chain
+(`1+1+…`) counting as a level. A value that evaluates to NaN or ±∞ (`1e400`,
 `{1/0}`) is an error at its line.
 
 Analysis cards are checked as they are read: a `.dc` must sweep one or
