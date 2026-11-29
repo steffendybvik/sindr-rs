@@ -360,6 +360,14 @@ fn op_bjt_card() {
     check_op("op_bjt_card", &parse("op_bjt_card"), (OP_V, OP_I));
 }
 
+/// Emission coefficients above 1: each junction stays exponential up to
+/// 40·N·Vt, not a fixed 1.03 V, so NF = 2 at 1.3 V (and NR = 1.8 in
+/// saturation) carries ngspice's current, not a linear continuation's.
+#[test]
+fn op_bjt_high_n() {
+    check_op("op_bjt_high_n", &parse("op_bjt_high_n"), (OP_V, OP_I));
+}
+
 #[test]
 fn op_diode_series() {
     check_op("op_diode_series", &parse("op_diode_series"), (OP_V, OP_I));
@@ -2768,4 +2776,24 @@ fn tran_switched_buck() {
         },
     );
     check.finish();
+}
+
+/// The reported collector current is the one the DC solve balances, Early
+/// effect included: `BjtResult::ic` and the component's current equal what
+/// the collector supply delivers, less GMIN's 1e-12 S across the device.
+#[test]
+fn bjt_reported_ic_includes_the_early_effect() {
+    let deck = "* early\nV1 b 0 0.65\nV2 c 0 10\nQ1 c b 0 qm\n\
+                .model qm NPN IS=1e-14 BF=100 VAF=50\n.end\n";
+    let circuit = sindr::spice::parse_str(deck).unwrap().circuit;
+    let op = solve_op(&circuit).unwrap();
+    let drawn = -source_current(&op, "v2");
+    let bjt = op.bjt("q1").unwrap();
+    assert!((bjt.ic - drawn).abs() < 1e-10, "{} vs {drawn}", bjt.ic);
+    assert!((bjt.ib + source_current(&op, "v1")).abs() < 1e-11);
+    assert!((bjt.ie + bjt.ic + bjt.ib).abs() < 1e-18);
+    let component = op.component_results.iter().find(|c| c.id == "q1").unwrap();
+    assert!((component.current_through - drawn).abs() < 1e-10);
+    // Vce/VAF = 0.2 above the transport current IS·exp(Vbe/Vt).
+    assert!(drawn > 1.19 * bjt.ib * 100.0 && drawn < 1.21 * bjt.ib * 100.0);
 }

@@ -71,14 +71,15 @@ impl Device for Bjt {
         let vbe_eff = sign * (vb - ve);
         let vbc_eff = sign * (vb - vc);
         let params = crate::device_params::bjt(self.bf, self.model.as_ref(), self.temperature);
-        let comp = sindr_devices::bjt::bjt_companion(vbe_eff, vbc_eff, &params);
+        // The currents the DC solve balances, Early effect included.
+        let (ib_eff, ic_eff) = sindr_devices::bjt::bjt_terminal_currents(vbe_eff, vbc_eff, &params);
         // Physical terminal currents (sign-adjusted for PNP).
-        let ic = sign * comp.ic;
+        let ic = sign * ic_eff;
         let vce = vc - ve;
         let power = (ic * vce).abs();
         r.component(&self.id, vce, ic, power);
         r.bjt(|| {
-            let ib = sign * comp.ib;
+            let ib = sign * ib_eff;
             BjtResult {
                 id: self.id.clone(),
                 vbe: vb - ve,
