@@ -91,7 +91,7 @@ fn meas_statistics_and_views() {
             ),
             (
                 MeasureAnalysis::Ac,
-                stat("ph", Signal::v("a").phase(), Stat::Max)
+                stat("ph", Signal::v("a").phase_radians(), Stat::Max)
             ),
             (MeasureAnalysis::Ac, stat("mag", Signal::v("a"), Stat::Max)),
             (MeasureAnalysis::Dc, stat("top", Signal::v("a"), Stat::Max)),

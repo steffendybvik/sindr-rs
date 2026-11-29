@@ -50,7 +50,7 @@ These are gaps a SPICE user would reasonably expect. They are plausible addition
 | `.dc` (DC sweep) | ✅ | one source (`dc_sweep`) or two nested (`dc_sweep_nested`), voltage or current; each point an operating point, as `.op` |
 | `.tran` (transient) | ✅ | Gear-2, trapezoidal or backward Euler (`solve_transient`). Steps up to `tstep`, shortened by local truncation error and landing on waveform breakpoints. `tstart` keeps the result from there on |
 | `.ac` (small-signal AC) | ✅ | swept frequency response |
-| `.tf` (transfer function) | ✅ | DC small-signal gain, input and output resistance (`solve_tf`) |
+| `.tf` (transfer function) | ✅ | DC small-signal gain, input and output resistance (`solve_tf`). For a current output (`I(Vx)`) sindr gives the output resistance seen at that branch, where ngspice prints 1e20 |
 | Temperature sweep (`temperature_sweep`) | ✅ | each junction device's `temperature`; each point an operating point, as `.op`; no `.temp` card |
 | `.noise` (noise analysis) | ✅ | thermal, shot and flicker (`solve_noise`), at 27 °C. Op-amps, regulators and controlled sources are noiseless; no BJT base-resistance noise |
 | `.disto` / harmonic distortion | ❌ | |
@@ -59,7 +59,7 @@ These are gaps a SPICE user would reasonably expect. They are plausible addition
 | Monte Carlo / worst-case / corner analysis | ✅ | `variation::monte_carlo` and `variation::corners`, over resistance, capacitance, inductance and source values (uniform or Gaussian, independent, seeded). Specs (`check_specs`) and ratings (`ratings_over`) at their worst run. No correlated tolerances, no device-model parameters, no `.mc` / `.step` cards, no derating or SOA yet |
 | `.four` (Fourier analysis) | ✅ | `sindr::fourier::Fourier`: harmonics, phases and THD of a transient signal, as ngspice's (last period, linear resample, 200 points by default). A deck's `.four f0 v(out) i(r1)` card parses into `ParsedNetlist::fourier`, one request per signal; ngspice's `nfreqs` and `fourgridsize` options aren't read, so a card always gets 9 harmonics on 200 points |
 | `.fft` on transient output | ✅ | `sindr::fourier::Fft`: a radix-2 FFT of a linear resample onto a power of two of points, windowed (Hann by default; rectangular, Hamming, Blackman, flat-top), one-sided and scaled to peak amplitude. No zero padding, no averaging of segments (Welch) |
-| `.meas` (measurements) | ⚠️ | `sindr::measure`: statistics, `FIND … AT`, `WHEN`, `TRIG`/`TARG`, plus rise/fall, settling and −3 dB in the API. No `FIND … WHEN`, `DERIV` or `PARAM=`; AC currents only of components with a branch current (no inductors) |
+| `.meas` (measurements) | ⚠️ | `sindr::measure`: statistics, `FIND … AT`, `WHEN`, `TRIG`/`TARG`, plus rise/fall, settling and −3 dB in the API. A deck's `vp()` is in radians, as in ngspice (`Signal::phase` is degrees, `phase_radians` radians). A signal that reaches a `WHEN`/`TRIG`/`TARG` level and stays there crosses it on arrival in sindr, on departure in ngspice. No `FIND … WHEN`, `DERIV` or `PARAM=`; AC currents only of components with a branch current (no inductors) |
 | Periodic steady-state (PSS / shooting / harmonic balance) | ❌ | relevant for switching converters, RF |
 | S-parameter / two-port extraction | ❌ | |
 | Stability / loop-gain (Middlebrook, Tian) | ✅ | Tian's double injection at a 0 V probe source in series with the loop (`solve_loop_gain`): loop gain, crossovers, phase and gain margins. One break point at a time; no all-loops (`stb`-style) search |
