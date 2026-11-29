@@ -238,15 +238,31 @@ fn a_b_source_minus_is_always_looser_than_power() {
     }
 }
 
-/// sindr's `^` is right-associative, ngspice's left (it gives 64 for
-/// `{2**3**2}` and (2^-3)^2 for `{2^-3^2}`); a minus in an exponent stays
-/// looser than the `^` after it.
+/// `^` groups to the left, as in ngspice 47 (`{2**3**2}` is 64), and an
+/// exponent's minus binds to it: `{2^-3^2}` is (2^−3)^2.
 #[test]
-fn power_is_right_associative() {
-    assert_eq!(param_value("2^3^2"), 512.0);
-    assert_eq!(param_value("2**3**2"), 512.0);
-    assert_eq!(param_value("2^-3^2"), 2f64.powi(-9));
-    assert_eq!(param_value("2^-x^2"), 2f64.powi(-9));
+fn power_is_left_associative() {
+    assert_eq!(param_value("2^3^2"), 64.0);
+    assert_eq!(param_value("2**3**2"), 64.0);
+    assert_eq!(param_value("2^-3^2"), 2f64.powi(-6));
+    assert_eq!(param_value("2^-x^2"), 2f64.powi(-6));
+    assert_eq!(param_value("2^(3^2)"), 512.0);
+}
+
+/// A chain of operators nests the tree one level per operator, so a long
+/// one is refused at the depth cap instead of overflowing the stack.
+#[test]
+fn long_operator_chain_is_an_error_not_a_stack_overflow() {
+    let deck = format!(
+        ".param p = {{{}}}\nV1 a 0 {{p}}\nR1 a 0 1\n.end\n",
+        ["1"; 50_000].join("+")
+    );
+    assert!(sindr::spice::parse_str(&format!("* chain\n{deck}")).is_err());
+    let short = format!(
+        "* chain\n.param p = {{{}}}\nV1 a 0 {{p}}\nR1 a 0 1\n.end\n",
+        ["1"; 200].join("+")
+    );
+    assert!(sindr::spice::parse_str(&short).is_ok());
 }
 
 // ----- Elements -------------------------------------------------------------

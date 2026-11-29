@@ -103,6 +103,14 @@ fn ident(input: &mut Input<'_>) -> ModalResult<(String, Range<usize>)> {
 /// `Net-_R1-Pad2_` are names, and so are `0`, `12`, `x1.out` and `å`.
 /// Braces and quotes end one too: they open expressions.
 fn node_name(input: &mut Input<'_>) -> ModalResult<(String, Range<usize>)> {
+    // ngspice reads `gnd` as ground, the same net as `0`.
+    token
+        .map(|(s, span)| (if s == "gnd" { "0".to_string() } else { s }, span))
+        .parse_next(input)
+}
+
+/// A run of characters up to whitespace or SPICE punctuation.
+fn token(input: &mut Input<'_>) -> ModalResult<(String, Range<usize>)> {
     take_while(1.., |c: char| {
         !c.is_whitespace() && !matches!(c, '=' | '(' | ')' | ',' | '{' | '}' | '\'' | '"')
     })
@@ -115,7 +123,7 @@ fn node_name(input: &mut Input<'_>) -> ModalResult<(String, Range<usize>)> {
 /// here, so part numbers that start with a digit (`1n4148`, `2n3904`,
 /// `74hc04`) are names, not numbers.
 fn model_name(input: &mut Input<'_>) -> ModalResult<(String, Range<usize>)> {
-    node_name(input)
+    token(input)
 }
 
 /// Parse a numeric literal (with SI suffix) into [`ParamExpr::Number`].
@@ -147,6 +155,15 @@ fn param_assign(input: &mut Input<'_>) -> ModalResult<(String, ParamExpr)> {
     Ok((name, expr))
 }
 
+/// A `.param` binding, whose value may also be a bare expression, as in
+/// ngspice: `.param p = -2^2`.
+fn param_card_assign(input: &mut Input<'_>) -> ModalResult<(String, ParamExpr)> {
+    let (name, _) = ident(input)?;
+    (ws, '=', ws).parse_next(input)?;
+    let expr = alt((brace_expr.map(|(e, _)| e), expr_add)).parse_next(input)?;
+    Ok((name, expr))
+}
+
 // ---------------------------------------------------------------------------
 // ParamExpr grammar (used inside `{...}` and bare in `.param`)
 // ---------------------------------------------------------------------------
@@ -155,25 +172,26 @@ fn param_assign(input: &mut Input<'_>) -> ModalResult<(String, ParamExpr)> {
 //   1. add  / sub          (left-assoc)
 //   2. mul  / div          (left-assoc)
 //   3. leading unary minus (first in the expression or after `(`)
-//   4. pow  (`^` or `**`)  (right-assoc; its exponent may be negated)
+//   4. pow  (`^` or `**`)  (left-assoc; its exponent may be negated)
 //   5. unary minus right after `+ - * /` or another unary minus
 //   6. atom: number | ident | `(expr)`
 //
 // This is ngspice 47's `.param` grammar: a leading minus is looser than
 // `^` (`-2^2` is −4, `(-3^2)` is −9), but a minus right after an operator
-// negates the operand it sits on (`2*-3^2` is 18, `1 - -3^2` is −8). A
-// minus in an exponent stays looser than the `^` after it, so `2^-3^2` is
-// 2^−9; sindr's `^` is right-associative, ngspice's left (`2^3^2` is 512
-// here, 64 in ngspice, and ngspice's `2^-3^2` is (2^−3)^2). ngspice's tight
+// negates the operand it sits on (`2*-3^2` is 18, `1 - -3^2` is −8), an
+// exponent's too. `^` groups to the left: `2^3^2` is 64 and `2^-3^2` is
+// (2^−3)^2. ngspice's tight
 // minus before a name or `(` is unreliable (`2*-x^2` with x=3 gives
 // 0.222); sindr reads it as (−x)^2.
 //
 // `B` sources differ: ngspice and sindr's behavioural expressions keep
-// every unary minus looser than `^`, so `V=2*-3^2` is −18 in both.
+// every unary minus looser than `^`, so `V=2*-3^2` is −18 and `V=2^-3^2`
+// is 2^−9 in both.
 
-/// Deepest nesting of `(`, unary minus and `^` an expression may have. The
-/// grammar recurses once per level, so an unbounded depth would let a long run
-/// of `(((…` overflow the stack, which `catch_unwind` can't recover from.
+/// Deepest nesting of `(`, unary minus and operators an expression may
+/// have. The grammar recurses once per `(` or minus and evaluation once per
+/// operator in a chain, so an unbounded depth would let a long run of `(((…`
+/// or `1+1+…` overflow the stack, which `catch_unwind` can't recover from.
 const MAX_EXPR_DEPTH: usize = 256;
 
 thread_local! {
@@ -243,15 +261,19 @@ fn expr_signed_atom(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
 
 fn expr_pow(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
     let _depth = DepthGuard::enter(input)?;
-    let lhs = expr_signed_atom(input)?;
-    ws(input)?;
-    if opt(alt(("**", "^"))).parse_next(input)?.is_some() {
-        // Right-associative, and the exponent may be negated: `2^-2`.
+    let mut acc = expr_signed_atom(input)?;
+    let mut chain = Vec::new();
+    loop {
         ws(input)?;
-        let rhs = expr_unary(input)?;
-        Ok(ParamExpr::Pow(Box::new(lhs), Box::new(rhs)))
-    } else {
-        Ok(lhs)
+        if opt(alt(("**", "^"))).parse_next(input)?.is_none() {
+            return Ok(acc);
+        }
+        // Left-associative, as in ngspice, and the exponent may be negated:
+        // `2^-3^2` is (2^−3)^2. Each link nests the tree a level deeper.
+        chain.push(DepthGuard::enter(input)?);
+        ws(input)?;
+        let rhs = expr_signed_atom(input)?;
+        acc = ParamExpr::Pow(Box::new(acc), Box::new(rhs));
     }
 }
 
@@ -263,9 +285,15 @@ fn expr_mul(input: &mut Input<'_>, leading: bool) -> ModalResult<ParamExpr> {
     } else {
         expr_pow(input)?
     };
+    // Evaluation recurses once per link of the chain, so each counts
+    // towards the depth cap.
+    let mut chain = Vec::new();
     loop {
         ws(input)?;
         let op = opt(alt(('*', '/'))).parse_next(input)?;
+        if op.is_some() {
+            chain.push(DepthGuard::enter(input)?);
+        }
         match op {
             Some('*') => {
                 ws(input)?;
@@ -284,9 +312,13 @@ fn expr_mul(input: &mut Input<'_>, leading: bool) -> ModalResult<ParamExpr> {
 
 fn expr_add(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
     let mut acc = expr_mul(input, true)?;
+    let mut chain = Vec::new();
     loop {
         ws(input)?;
         let op = opt(alt(('+', '-'))).parse_next(input)?;
+        if op.is_some() {
+            chain.push(DepthGuard::enter(input)?);
+        }
         match op {
             Some('+') => {
                 ws(input)?;
@@ -686,7 +718,8 @@ fn parse_source(input: &mut Input<'_>, kind: SourceKind) -> ModalResult<RawEleme
             break;
         }
         if opt(word("dc")).parse_next(input)?.is_some() {
-            ws(input)?;
+            // ngspice also reads `dc=1`.
+            (ws, opt('='), ws).parse_next(input)?;
             let (val, _) = value_expr(input)?;
             if dc.replace(val).is_some() {
                 return Err(ErrMode::from_input(input));
@@ -1071,7 +1104,7 @@ fn parse_card_param(input: &mut Input<'_>) -> ModalResult<RawCard> {
             break;
         }
         let cp = input.checkpoint();
-        match param_assign.parse_next(input) {
+        match param_card_assign.parse_next(input) {
             Ok(pair) => bindings.push(pair),
             Err(_) => {
                 // Rewind: a half-read `b=` must count as input left over.
@@ -2173,18 +2206,18 @@ mod tests {
     }
 
     #[test]
-    fn lex_brace_expr_pow_right_assoc() {
-        // 2^3^2 should be 2^(3^2) = 512, not (2^3)^2 = 64.
+    fn lex_brace_expr_pow_left_assoc() {
+        // As in ngspice, 2^3^2 is (2^3)^2 = 64, not 2^(3^2) = 512.
         let mut input = LocatingSlice::new("{2^3^2}");
         let (e, _) = brace_expr(&mut input).unwrap();
-        // Verify shape: outer Pow(2, Pow(3, 2)).
+        // Verify shape: outer Pow(Pow(2, 3), 2).
         match e {
             ParamExpr::Pow(base, exp) => {
-                assert!((must_num(&base) - 2.0).abs() < 1e-9);
-                match *exp {
+                assert!((must_num(&exp) - 2.0).abs() < 1e-9);
+                match *base {
                     ParamExpr::Pow(b2, e2) => {
-                        assert!((must_num(&b2) - 3.0).abs() < 1e-9);
-                        assert!((must_num(&e2) - 2.0).abs() < 1e-9);
+                        assert!((must_num(&b2) - 2.0).abs() < 1e-9);
+                        assert!((must_num(&e2) - 3.0).abs() < 1e-9);
                     }
                     other => panic!("expected inner Pow, got {other:?}"),
                 }

@@ -806,7 +806,7 @@ fn ground_inside_an_expression_is_zero() {
 fn precedence_corners() {
     let e = |s: &str| Expression::parse(s).unwrap().evaluate(&[]);
     assert_eq!(e("-2^2"), -4.0);
-    assert_eq!(e("2^3^2"), 512.0);
+    assert_eq!(e("2^3^2"), 64.0); // left, as in ngspice
     assert_eq!(e("2*-3"), -6.0);
     assert_eq!(e("1 - -1"), 2.0);
     assert_eq!(e("!0 + 1"), 2.0);

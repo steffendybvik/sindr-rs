@@ -299,8 +299,7 @@ mod tests {
     #[test]
     fn pow_right_assoc() {
         // 2 ^ (3 ^ 2) = 2 ^ 9 = 512
-        // The grammar produces right-associated Pow trees; we verify the
-        // evaluator computes them correctly given that shape.
+        // The evaluator follows the tree's shape; `{2^(3^2)}` parses to it.
         let s = ParamScope::new();
         let expr = pow(n(2.0), pow(n(3.0), n(2.0)));
         assert_eq!(eval(&expr, &s).unwrap(), 512.0);

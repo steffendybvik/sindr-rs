@@ -114,6 +114,13 @@ pub(crate) fn parse_number(s: &str) -> Option<(f64, usize)> {
     while idx < bytes.len() && bytes[idx].is_ascii_alphabetic() {
         idx += 1;
     }
+    // ngspice stops reading a value at a `$` and drops the rest of the
+    // word: `1k$x` is 1k.
+    if bytes.get(idx) == Some(&b'$') {
+        while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+    }
 
     Some((value * mult, idx))
 }
