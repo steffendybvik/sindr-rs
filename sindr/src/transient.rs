@@ -1146,6 +1146,21 @@ impl Stepper {
         while (s.grid + 1) as f64 * config.tstep <= s.time + eps {
             s.grid += 1;
         }
+        // The error estimate starts from the point a run or restart is at,
+        // just after it: an edited source jumps there while the capacitors
+        // hold, and the state before the jump would read as a huge v''.
+        if s.recent.is_empty() && config.adaptive {
+            let t = s.time + 1e-6 * s.h;
+            let integ = Integrator::backward_euler(t - s.time);
+            let start = solver
+                .solve(&integ, t, &s.caps, &s.inds, &s.parasitic, &s.solution)
+                .map_or_else(|_| (s.time, s.solution.clone()), |v| (t, v));
+            s.recent
+                .push((start.0, start.1.rows(0, self.num_nodes).into_owned()));
+        }
+        // A point just past a restart, solved to give the error estimate
+        // its first steps' worth of history; kept once a step is accepted.
+        let mut probe = None;
         let (integ, dt, t_next, t_src, on_bp, landing, jumped, grow, next) = loop {
             // A grid point within rounding of `until` is `until`.
             let next_grid = match (s.grid + 1) as f64 * config.tstep {
@@ -1223,8 +1238,36 @@ impl Stepper {
             // of: it is already as short as a step gets.
             let mut grow = 2.0;
             if config.adaptive && !jumped {
+                // Right after a restart there is one point, too few to
+                // estimate any step's error from: add one a tenth of the
+                // step on, by a backward-Euler step with 1 % of this one's
+                // error, so every step is checked. Much closer and Newton's
+                // tolerance on it would swamp the divided differences.
+                probe = None;
+                let mut with_probe = Vec::new();
+                if s.recent.len() == 1 {
+                    let t_probe = s.time + 0.1 * dt;
+                    let integ_probe = Integrator::backward_euler(t_probe - s.time);
+                    if let Ok(v) = solver.solve(
+                        &integ_probe,
+                        t_probe,
+                        &s.caps,
+                        &s.inds,
+                        &s.parasitic,
+                        &s.solution,
+                    ) {
+                        let point = (t_probe, v.rows(0, self.num_nodes).into_owned());
+                        with_probe = vec![s.recent[0].clone(), point.clone()];
+                        probe = Some(point);
+                    }
+                }
+                let recent = if with_probe.is_empty() {
+                    &s.recent
+                } else {
+                    &with_probe
+                };
                 if let Some(ratio) =
-                    lte_ratio(&integ, &s.recent, t_next, &next, self.num_nodes, &self.opts)
+                    lte_ratio(&integ, recent, t_next, &next, self.num_nodes, &self.opts)
                 {
                     let k = f64::from(integ.order + 1);
                     let factor = 0.9 * ratio.powf(-1.0 / k);
@@ -1328,6 +1371,7 @@ impl Stepper {
             }
         } else {
             s.h_prev = Some(dt);
+            s.recent.extend(probe);
         }
         s.recent
             .push((t_next, next.rows(0, self.num_nodes).into_owned()));
@@ -2703,8 +2747,7 @@ mod tests {
 
         // While the primary has a voltage across it, the secondary follows
         // at M/L1 = k·√(L2/L1) = 1.998, once the 8 ns leakage time constant
-        // into 1 kΩ has died out (the first, backward-Euler, step leaves
-        // h/τ of it). The step is controlled to SPICE's default tolerance,
+        // into 1 kΩ has died out: from 10τ on. The step is controlled to SPICE's default tolerance,
         // TRTOL·RELTOL = 0.7 % of the voltage, so check to 1 %. At DC a
         // winding is a short, so both decay towards 0.
         let peak = transient
@@ -2713,7 +2756,7 @@ mod tests {
             .map(|s| s.node_voltages["n2"].abs())
             .fold(0.0, f64::max);
         assert!(peak > 1.0, "primary peak {peak}");
-        for s in &transient.timesteps[2..] {
+        for s in transient.timesteps.iter().filter(|s| s.time > 80e-9) {
             let (vp, vs) = (s.node_voltages["n2"], s.node_voltages["n3"]);
             assert!(
                 (vs - 1.998 * vp).abs() < 1e-2 * (1.998 * peak),
