@@ -1,0 +1,8 @@
+op: NPNs with emission coefficients NF=2, NR=1.8, junctions biased past 1.03 V (forward-active and saturated)
+VB b 0 1.3
+VC c 0 5
+VS s 0 0.1
+Q1 c b 0 qn
+Q2 s b 0 qn
+.model qn NPN(IS=1e-14 BF=100 BR=2 NF=2 NR=1.8)
+.end
