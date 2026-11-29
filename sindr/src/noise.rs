@@ -390,18 +390,16 @@ pub(crate) fn solve_noise_with(
             }
         })
     };
-    let source_totals: Vec<f64> = (0..generators.len())
-        .map(|k| power(k, false).sqrt())
-        .collect();
-    let total = |input: bool| {
-        (0..generators.len())
-            .map(|k| power(k, input))
-            .sum::<f64>()
-            .sqrt()
-    };
+    let output_powers: Vec<f64> = (0..generators.len()).map(|k| power(k, false)).collect();
+    let total_output_noise = output_powers.iter().sum::<f64>().sqrt();
+    let total_input_noise = (0..generators.len())
+        .map(|k| power(k, true))
+        .sum::<f64>()
+        .sqrt();
+    let source_totals = output_powers.into_iter().map(f64::sqrt).collect();
     Ok(NoiseResult {
-        total_output_noise: total(false),
-        total_input_noise: total(true),
+        total_output_noise,
+        total_input_noise,
         source_totals,
         sources: generators.into_iter().map(|g| g.source).collect(),
         points,
@@ -425,7 +423,8 @@ fn integrate(points: &[NoisePoint], psd: &dyn Fn(&NoisePoint) -> f64) -> f64 {
             if (exponent + 1.0).abs() < 1e-9 {
                 n1 * f1 * ratio.ln()
             } else {
-                n1 * f1 / (exponent + 1.0) * (ratio.powf(exponent + 1.0) - 1.0)
+                // n1·f1·(ratio^(e+1) − 1)/(e+1), with ratio^e = n2/n1.
+                (n2 * f2 - n1 * f1) / (exponent + 1.0)
             }
         })
         .sum()
