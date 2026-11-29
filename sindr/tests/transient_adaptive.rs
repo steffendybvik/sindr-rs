@@ -251,3 +251,60 @@ fn a_run_whose_step_settles_above_the_floor_stops_at_the_step_budget() {
     // Above ten times the floor (1e-6 · tstep).
     assert!(step > 1e-11, "{step}");
 }
+
+/// The steps after a corner are checked like any other. A 1 ms delay in a
+/// 1 ms output grid puts the edge a long way from the last step, so a
+/// restart's first steps (backward Euler, then one with too few points for
+/// an error estimate) used to go unchecked: 0.909 V at 10 µs past the edge,
+/// where the RC is at 0.99996, then a 2× step that overshot to 1.07.
+#[test]
+fn steps_after_a_restart_are_checked() {
+    let delay = 1e-3;
+    let mut circuit = pulse_rc();
+    let CircuitElement::VoltageSource(v1) = &mut circuit.components[0] else {
+        unreachable!()
+    };
+    v1.waveform = Some(Waveform::Pulse {
+        v1: 0.0,
+        v2: 1.0,
+        delay,
+        rise_time: EDGE,
+        fall_time: EDGE,
+        pulse_width: 1.0,
+        period: 2.0,
+    });
+    let tran = solve_transient(&circuit, &TransientConfig::new(3e-3, 1e-3))
+        .unwrap()
+        .transient
+        .unwrap();
+    let rise = delay + EDGE / 2.0;
+    for s in &tran.timesteps {
+        let want = if s.time < rise {
+            0.0
+        } else {
+            1.0 - (-(s.time - rise) / TAU).exp()
+        };
+        let got = s.node_voltages["out"];
+        assert!((got - want).abs() < 1e-2, "t = {}: {got} vs {want}", s.time);
+    }
+}
+
+/// The same after a session changes a source: the step that follows is
+/// checked, so 1 µs (one τ) later the RC is at 1 − 1/e, not backward
+/// Euler's 0.5 from one unchecked step.
+#[test]
+fn steps_after_set_source_are_checked() {
+    use sindr::TransientSession;
+    let mut circuit = pulse_rc();
+    let CircuitElement::VoltageSource(v1) = &mut circuit.components[0] else {
+        unreachable!()
+    };
+    v1.waveform = None;
+    let mut sim = TransientSession::new(&circuit, &TransientConfig::new(1e-3, 1e-4)).unwrap();
+    sim.advance_to(1e-4).unwrap();
+    sim.set_source("V1", 1.0).unwrap();
+    sim.advance_to(1e-4 + TAU).unwrap();
+    let got = sim.voltage("out").unwrap();
+    let want = 1.0 - (-1.0f64).exp();
+    assert!((got - want).abs() < 1e-2, "{got} vs {want}");
+}

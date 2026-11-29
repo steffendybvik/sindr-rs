@@ -7,7 +7,7 @@
 //! Both NPN and PNP are supported via [`BjtKind`]; the PNP case mirrors NPN
 //! through sign conventions on `vbe` and `vbc`.
 
-use crate::diode::{thermal_voltage, V_T};
+use crate::diode::thermal_voltage;
 
 /// BJT polarity.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -123,9 +123,11 @@ pub struct BjtCompanion {
 ///
 /// Junction voltages should already be sign-adjusted for PNP
 /// (caller passes Vbe_eff and Vbc_eff).
-/// Maximum junction voltage for exponential evaluation.
-/// Beyond this, use linear extrapolation to prevent overflow.
-const V_MAX_EXP: f64 = 40.0 * V_T; // ~1.034V
+/// The exponent `v/(N·Vt)` past which a junction's exponential is
+/// continued linearly, to prevent overflow: 40, about 1.03 V at N = 1. It
+/// scales with N, so a junction with NF or NR above 1 stays exponential as
+/// far, in current, as one with N = 1.
+const MAX_EXPONENT: f64 = 40.0;
 
 /// Evaluate the Ebers–Moll transport model at junction voltages `vbe`/`vbc`
 /// (V, sign-adjusted for PNP by the caller), returning the linearised
@@ -177,12 +179,13 @@ pub fn bjt_companion(vbe: f64, vbc: f64, params: &BjtParams) -> BjtCompanion {
 }
 
 /// Exponential term of a junction, `exp(v/n_vt)`, and its derivative with
-/// respect to `v`, linearly extrapolated above [`V_MAX_EXP`] exactly as in
-/// [`bjt_companion`].
+/// respect to `v`, linearly extrapolated above [`MAX_EXPONENT`]·`n_vt`
+/// exactly as in [`bjt_companion`].
 fn junction_exp(v: f64, n_vt: f64) -> (f64, f64) {
-    if v > V_MAX_EXP {
-        let e = (V_MAX_EXP / n_vt).exp();
-        (e * (1.0 + (v - V_MAX_EXP) / n_vt), e / n_vt)
+    let v_max = MAX_EXPONENT * n_vt;
+    if v > v_max {
+        let e = MAX_EXPONENT.exp();
+        (e * (1.0 + (v - v_max) / n_vt), e / n_vt)
     } else {
         let e = (v / n_vt).exp();
         (e, e / n_vt)
@@ -405,15 +408,15 @@ struct JunctionExpDerivative {
 impl JunctionExpDerivative {
     fn at(v: f64, a: f64) -> Self {
         let (e, de_dv) = junction_exp(v, a);
-        if v > V_MAX_EXP {
-            // e = E0·(1 + (v − Vm)/a), de/dv = E0/a, with E0 = exp(Vm/a).
-            let e0 = (V_MAX_EXP / a).exp();
-            let de0_da = -V_MAX_EXP * e0 / (a * a);
+        if v > MAX_EXPONENT * a {
+            // e = E0·(1 + (v − 40a)/a) = E0·(v/a − 39) and de/dv = E0/a,
+            // with E0 = exp(40) fixed.
+            let e0 = MAX_EXPONENT.exp();
             Self {
                 e,
                 de_dv,
-                de_da: de0_da * (1.0 + (v - V_MAX_EXP) / a) - e0 * (v - V_MAX_EXP) / (a * a),
-                dde_dv_da: de0_da / a - e0 / (a * a),
+                de_da: -e0 * v / (a * a),
+                dde_dv_da: -e0 / (a * a),
             }
         } else {
             Self {
@@ -440,6 +443,7 @@ pub fn detect_region(vbe: f64, vbc: f64) -> BjtRegion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diode::V_T;
     use approx::assert_relative_eq;
 
     #[test]
