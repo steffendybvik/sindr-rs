@@ -1,0 +1,8 @@
+ac: NMOS pass device in reverse mode (drain below source) with body effect, body tied to the source; IS=1e-30 keeps the forward-biased drain junction out of it
+VS s 0 2
+VG g 0 5
+VX x 0 0.5
+RX x d 2k
+M1 d g s s nfet
+.model nfet NMOS(LEVEL=1 KP=100u VTO=0.8 LAMBDA=0.02 GAMMA=0.5 PHI=0.6 IS=1e-30)
+.end

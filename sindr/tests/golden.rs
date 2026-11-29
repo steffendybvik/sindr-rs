@@ -1012,6 +1012,48 @@ fn ac_mosfet_card() {
     check_ac("ac_mosfet_card", &circuit, "vg", "d", 5, (1e3, 1e9), OP_V);
 }
 
+/// An NMOS pass device in reverse mode with body effect: the drain is
+/// below the source, so the body (tied to the source) is forward-biased
+/// 0.93 V against the end acting as the source. The gain into RX's divider
+/// reads the device's whole dI/dVd there, gds + gm + gmbs.
+///
+/// A known difference from ngspice: its mos1load takes gmbs as
+/// gm·γ/(2·sarg), which isn't the slope of its own threshold once the
+/// body is forward-biased (there sarg follows the tangent √φ − vbs/(2√φ),
+/// whose slope is γ/(2√φ)). sindr's AC is the exact slope of the DC curve,
+/// checked here against two operating points; ngspice's gain is 11 % lower.
+#[test]
+fn ac_mosfet_reverse_body() {
+    let case = "ac_mosfet_reverse_body";
+    let circuit = parse(case);
+    let ac = solve_ac(&circuit, &AcConfig::new("vx", 1e3, 1e6, 4)).unwrap();
+    let gain = ac.points[0].node_voltages["d"].norm();
+
+    // The DC slope dV(d)/dV(x), by a central difference.
+    let vd_at = |vx: f64| {
+        let mut c = circuit.clone();
+        for comp in &mut c.components {
+            if let CircuitElement::VoltageSource(v) = comp {
+                if v.id == "vx" {
+                    v.voltage = vx;
+                }
+            }
+        }
+        solve_op(&c).unwrap().node_voltages["d"]
+    };
+    let h = 1e-4;
+    let slope = (vd_at(0.5 + h) - vd_at(0.5 - h)) / (2.0 * h);
+    assert!((gain - slope).abs() < 1e-6, "AC {gain}, DC slope {slope}");
+    for p in &ac.points {
+        assert!((p.node_voltages["d"].norm() - gain).abs() < 1e-12);
+    }
+
+    // ngspice's figure, kept to show the difference stays what it is.
+    let ngspice = Golden::load(case).column("mag")[0];
+    assert!((ngspice - 0.502_731_924).abs() < 1e-8, "{ngspice}");
+    assert!((gain / ngspice - 1.122).abs() < 1e-3, "{gain} vs {ngspice}");
+}
+
 /// A P-channel JFET with an area factor: `IDSS = BETA·VTO²·area`.
 #[test]
 fn op_pjf() {
