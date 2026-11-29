@@ -5327,7 +5327,7 @@ Jacobian rather than a finite-difference guess.
 | `time` | simulation time (s); 0 outside a transient |
 | `pi` | π |
 | `2.5`, `1e-3`, `4.7k`, `10meg`, `26m` | numbers, with SPICE's suffixes (`t g meg k m u n p f mil`) |
-| `+ - * / ^` (or `**`) | arithmetic; `^` binds tightest and to the right, so `-2^2` is −4 |
+| `+ - * / ^` (or `**`) | arithmetic; `^` binds tightest and groups to the left (`2^3^2` is 64), so `-2^2` is −4 |
 | `== != < <= > >=`, `&& \|\| !` | comparisons and logic, 1 for true and 0 for false |
 | `c ? a : b` | `a` where `c` is non-zero, otherwise `b` |
 
