@@ -189,6 +189,14 @@ mod tests {
         assert_eq!(parse_number("2e-"), Some((2.0, 2)));
     }
 
+    /// A `$` ends the value and the rest of the word goes, as in ngspice:
+    /// `1k$x` is 1k, and the next word is left alone.
+    #[test]
+    fn dollar_ends_the_value_and_drops_the_word() {
+        assert_eq!(parse_number("1k$x 5"), Some((1000.0, 4)));
+        assert_eq!(parse_number("2$"), Some((2.0, 2)));
+    }
+
     #[test]
     fn leading_dot() {
         assert_eq!(val(".5"), 0.5);
