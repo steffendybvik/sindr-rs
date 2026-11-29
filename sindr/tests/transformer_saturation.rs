@@ -164,15 +164,24 @@ fn the_magnetising_current_spikes_once_saturated() {
 }
 
 /// A core that can't saturate (l_sat = k·L1) runs through the nonlinear
-/// path, and matches the linear coupled inductors step for step.
+/// path, and matches the linear coupled inductors step for step. Fixed
+/// steps, so the two compare at the same times: adaptive ones are sized
+/// from Newton's answers, which agree only to its tolerance.
 #[test]
 fn an_unsaturable_core_matches_the_linear_transformer() {
     let flat = InductorSaturation {
         i_sat: 1.0,
         l_sat: K * L1,
     };
-    let linear = run(&driven(None));
-    let nonlinear = run(&driven(Some(flat)));
+    let fixed = |circuit: &Circuit| {
+        solve_transient(circuit, &TransientConfig::new(5e-3, 1e-6).with_fixed_step())
+            .unwrap()
+            .transient
+            .unwrap()
+            .timesteps
+    };
+    let linear = fixed(&driven(None));
+    let nonlinear = fixed(&driven(Some(flat)));
     assert_eq!(linear.len(), nonlinear.len());
     for (a, b) in linear.iter().zip(&nonlinear) {
         close(primary_current(b), primary_current(a), 1e-6);

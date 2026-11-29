@@ -485,7 +485,7 @@ CircuitElement::Varactor(Varactor {
 })
 ```
 
-Varactors are purely reactive — treated as open circuit in DC, as their junction capacitance at the bias point in AC, and stamped as a voltage-dependent capacitor `C_j(V) = cj0 / (1 - V/phi)^m` each transient timestep. Always triggers transient analysis.
+Varactors are purely reactive — treated as open circuit in DC, as their junction capacitance at the bias point in AC, and in transient as the charge `Q(V)`, the integral of `C_j(V) = cj0 / (1 - V/phi)^m`, solved by Newton-Raphson each step so charge is conserved over any swing. Always triggers transient analysis. `phi` must be positive.
 
 #### Transistors
 
@@ -618,7 +618,7 @@ CircuitElement::Behavioural(Behavioural { id, nodes: [n+, n-], output: Behaviour
 
 A behavioural source's `expr` is `Expression::parse("v(a)*v(b)")?` and the like: `v(n)`, `v(n,m)`, `i(source)` (the branch current of a voltage source, VCVS, CCVS, op-amp, regulator or behavioural voltage source), `time`, arithmetic, comparisons, `c ? a : b` and ngspice's functions (`exp`, `tanh`, `limit`, `min`, `u`, …). `BehaviouralOutput::Voltage` holds `V(n+) − V(n-)` at the expression; `Current` drives it from `n+` to `n-`. Newton gets the exact Jacobian by automatic differentiation; AC linearises at the bias point. In JSON the expression is its text: `{"type": "behavioural", "output": "voltage", "expr": "v(a)*v(b)", …}`.
 
-`control_source` is the `id` of the voltage source whose branch current is sensed, positive from its `+` terminal through it to `-`, as in SPICE. It must name an element with a branch current (a voltage source, VCVS, CCVS, op-amp, regulator or behavioural voltage source); one that isn't in the circuit, or that has no branch current such as a resistor, is refused as `SimError::InvalidComponent` before any analysis runs.
+`control_source` is the `id` of the voltage source whose branch current is sensed, positive from its `+` terminal through it to `-`, as in SPICE. It must name an element with a branch current (a voltage source, VCVS, CCVS, op-amp, regulator or behavioural voltage source); one that isn't in the circuit, or that has no branch current such as a resistor, is refused as `SimError::InvalidComponent` before any analysis runs. An inductor has no branch current either, as in SPICE: to sense one, put a 0 V voltage source in series with it and name that source.
 
 The current sources follow SPICE's `G` and `F` and sindr's own `CurrentSource`: a positive `I_out` flows through the source from `out_from` to `out_to`, so it is drawn out of `out_from` and pushed into `out_to`.
 
@@ -1370,7 +1370,7 @@ A definition the solver refuses carries its cause as fields, so match on the var
 | Only linear elements | Direct MNA (LU factorisation) |
 | Nonlinear elements (diodes, BJTs, MOSFETs, IGBTs, comparators…) | Newton-Raphson iteration |
 | Reactive elements (C, L, Varactor, Transformer, parasitic caps, a diode whose model sets `cjo` or `tt`) or waveform sources | Transient (Gear-2 by default) |
-| Both reactive and nonlinear | Transient with per-step Newton-Raphson |
+| Both reactive and nonlinear (a varactor is both) | Transient with per-step Newton-Raphson |
 
 The transient solver steps up to `tstep` (or `tmax`, if smaller), shortens a step where the local truncation error would exceed SPICE's default tolerances (RELTOL 1e-3, VNTOL 1 µV, TRTOL 7), and lands exactly on every corner of a source waveform. A step whose Newton-Raphson solve fails is halved and retried. One that fails even at a millionth of `tstep` is a regenerative edge with nothing to slow it (a multivibrator's or Schmitt trigger's, transistors without junction capacitance): the node voltages jump while the capacitors hold theirs, and the stepper follows the jump by pseudo-transient continuation, then restarts the integration after it. `stats.jumped_steps` counts those.
 
@@ -1622,10 +1622,10 @@ These are gaps a SPICE user would reasonably expect. They are plausible addition
 
 #### Netlist & ecosystem
 
-- **SPICE netlist import: partial.** The `spice` feature (`sindr::spice`, on by default) parses a practical subset of SPICE3f5 decks — R, L, C, V, I, D, Q, M, J, B (behavioural, with the `VALUE` form of E/G and the `POLY` form of E/G/F/H), X, linear E/G/F/H, K (two coupled inductors; no three-winding coupling), plus `.subckt`, `.global`, `.model`, `.tran`, `.dc`, `.ac`, `.tf`, `.sens`, `.noise`, `.pz`, `.meas`, `.four`, `.op`, `.ic`, `.nodeset`, `.options`, `.param`, `.include`, `.lib` — into a `Circuit`. `.control` … `.endc` blocks, ngspice's scripts, are skipped (one left without `.endc` is refused in strict mode), and nothing after the deck's `.end` is read. `.options` reads `RELTOL`, `VNTOL`, `TRTOL` and `ITL1`; any other option is rejected in strict mode and ignored with a warning in lenient mode. V and I lines take `[DC] v`, `AC [mag [phase]]` and a `PULSE`/`SIN`/`PWL` waveform in any order; `ParsedNetlist::ac_config` drives `.ac` from the one V line with an `AC` spec, so a deck with an `AC` spec on an I line or on several sources needs its `AcConfig` set by hand (AC analysis drives a single voltage source). Full SPICE3 coverage and the `TABLE`/`LAPLACE` forms of E/G/F/H are **not** implemented. `.model` cards are read only for what sindr's models have: `IS`, `N`, `RS`, `CJO`, `VJ`, `M`, `FC`, `TT`, `BV`, `IBV`, `KF`, `AF`, `EG`, `XTI` on diodes and `IS`, `BF`, `BR`, `NF`, `NR`, `VAF`, `KF`, `AF`, `EG`, `XTI` on BJTs. `EG` and `XTI` set how `IS` follows temperature, as SPICE's `IS(T)`; `TNOM` is read only at 27 °C, the temperature sindr's values are at. Temperature moves `IS` and the thermal voltage only: `VJ`, `CJO` and `BF` (`XTB`) stay at their 27 °C values. Anything else (BJT junction capacitance, Gummel–Poon high-injection terms) is rejected in strict mode and ignored with a warning in lenient mode. Vendor model libraries that rely on BSIM / Gummel-Poon model cards remain unreachable.
+- **SPICE netlist import: partial.** The `spice` feature (`sindr::spice`, on by default) parses a practical subset of SPICE3f5 decks — R, L, C, V, I, D, Q, M, J, B (behavioural, with the `VALUE` form of E/G and the `POLY` form of E/G/F/H), X, linear E/G/F/H, K (two coupled inductors; no three-winding coupling), plus `.subckt`, `.global`, `.model`, `.tran`, `.dc`, `.ac`, `.tf`, `.sens`, `.noise`, `.pz`, `.meas`, `.four`, `.op`, `.ic`, `.nodeset`, `.options`, `.param`, `.include`, `.lib` — into a `Circuit`. `.control` … `.endc` blocks, ngspice's scripts, are skipped (one left without `.endc` is refused in strict mode), and nothing after the deck's `.end` is read. `.options` reads `RELTOL`, `VNTOL`, `TRTOL` and `ITL1`; any other option is rejected in strict mode and ignored with a warning in lenient mode. V and I lines take `[DC] v`, `AC [mag [phase]]` and a `PULSE`/`SIN`/`PWL` waveform in any order; `ParsedNetlist::ac_config` drives `.ac` from the one V line with an `AC` spec, so a deck with an `AC` spec on an I line or on several sources needs its `AcConfig` set by hand (AC analysis drives a single voltage source). Full SPICE3 coverage and the `TABLE`/`LAPLACE` forms of E/G/F/H are **not** implemented. `.param` and `{…}` values take arithmetic and `^` only: no functions (`sqrt`, `abs`, `int`, …), comparisons or `?:`, which ngspice has. Where ngspice gives a value that isn't the mathematical one, sindr keeps the mathematical one: `{(-2)^3}` is −8 (ngspice's `.param` gives 8, the power of |base|), a B source's `(-2)^0.5` is an error (ngspice gives 0), and B-source `limit(x, lo, hi)` clamps x (ngspice 47's doesn't). B sources have `atan2`, which ngspice's don't, and no `nint`. `.model` cards are read only for what sindr's models have: `IS`, `N`, `RS`, `CJO`, `VJ`, `M`, `FC`, `TT`, `BV`, `IBV`, `KF`, `AF`, `EG`, `XTI` on diodes and `IS`, `BF`, `BR`, `NF`, `NR`, `VAF`, `KF`, `AF`, `EG`, `XTI` on BJTs. `EG` and `XTI` set how `IS` follows temperature, as SPICE's `IS(T)`; `TNOM` is read only at 27 °C, the temperature sindr's values are at. Temperature moves `IS` and the thermal voltage only: `VJ`, `CJO` and `BF` (`XTB`) stay at their 27 °C values. Anything else (BJT junction capacitance, Gummel–Poon high-injection terms) is rejected in strict mode and ignored with a warning in lenient mode. Vendor model libraries that rely on BSIM / Gummel-Poon model cards remain unreachable.
 - **SPICE netlist export: partial.** `sindr::spice::to_netlist` writes R, L, C, V, I, D, Q, M, J, B, E, G, F, H and transformers (as L–L–K), plus exact equivalents for switches, fuses, potentiometers, photoresistors, thermistors, LEDs and Schottky diodes, and crystals, ferrite beads, SPDT switches, digital pins, logic gates and DC motors as the parts they're solved as. A MOSFET with flicker noise, IGBT, zener, op-amp, comparator, relay, photodiode, varactor, regulator, switching regulator, battery and a saturating inductor or transformer have no export, and neither does a BJT away from 27 °C or with parasitic capacitances; a diode, LED or Schottky away from 27 °C is written with `temp=` on its D line. No analysis cards or `AC` specs are written. sindr's parser reads every line it writes back.
 - **Hierarchy: definitions with evaluated values only.** `Circuit` has blocks (each with optional variants of its body, which an instance picks), instances, global nets and part data, and the `spice` parser keeps `.subckt` structure. Blocks hold evaluated values, not parameter expressions, so a subckt whose instances bind different `.param`s becomes one block per distinct body (`name`, `name_2`, …). Reference designators are per block definition, with no per-instance annotation.
-- **Model cards: Shockley and Ebers–Moll subsets only.** `Diode` and `Bjt` take a `DiodeModel` / `BjtModel` (which a SPICE `.model` card fills in), but there are no BSIM / Gummel-Poon / VBIC / HICUM models, MOSFET and JFET take level-1 `NMOS`/`PMOS` and `NJF`/`PJF` cards (a JFET's `VTO`, `BETA` and gate capacitances `CGS`, `CGD`, `PB`, `M`, `FC`), and the other devices take only their Rust parameter structs. A manufacturer card matches sindr's behaviour only when it uses no parameters beyond those. A diode's charge sits across its terminals in transient, at the junction voltage the diode current sets across RS; the drop the charging current itself makes across RS is left out, which matters only for large RS. AC is exact (RS in series with the junction). CJO and VJ don't scale with temperature, and the reverse leakage between 0 and breakdown is Shockley's `−IS` rather than ngspice's cubic. The BJT's Early effect (`VAF`) is `ic·(1 + vce/VAF)`, not SPICE's Gummel–Poon base charge, and `VAR` isn't modelled.
+- **Model cards: Shockley and Ebers–Moll subsets only.** `Diode` and `Bjt` take a `DiodeModel` / `BjtModel` (which a SPICE `.model` card fills in), but there are no BSIM / Gummel-Poon / VBIC / HICUM models, MOSFET and JFET take level-1 `NMOS`/`PMOS` and `NJF`/`PJF` cards (a JFET's `VTO`, `BETA` and gate capacitances `CGS`, `CGD`, `PB`, `M`, `FC`), and the other devices take only their Rust parameter structs. A manufacturer card matches sindr's behaviour only when it uses no parameters beyond those. A diode's charge sits across its terminals in transient, at the junction voltage the diode current sets across RS; the drop the charging current itself makes across RS is left out, which matters only for large RS. AC is exact (RS in series with the junction). CJO and VJ don't scale with temperature, and the reverse leakage between 0 and breakdown is Shockley's `−IS` rather than ngspice's cubic. The BJT's Early effect (`VAF`) is `ic·(1 + vce/VAF)`, not SPICE's Gummel–Poon base charge, and `VAR` isn't modelled. A MOSFET with its body forward-biased (in sindr, only in reverse mode, with `GAMMA` > 0) gets AC and noise from the exact slope of its threshold; ngspice's mos1load takes gmbs as gm·γ/(2·sarg), which isn't that slope, so ngspice's AC there differs (11 % in `tests/golden/ac_mosfet_reverse_body`), and sindr's is the derivative of the DC curve.
 - **Behavioural sources are expressions, not a device language.** `CircuitElement::Behavioural` (SPICE's `B`) is one voltage or current set by an expression of node voltages, branch currents and time. There is no Verilog-A, no internal state or charge (`ddt`, `idt`), and no XSPICE code models; a new device with its own state means writing a Rust companion model. Steps and comparisons in an expression have zero slope, so a hard switch can stall Newton where a smooth one (`tanh`) converges. An expression has no device limiting (SPICE's `pnjlim`): an exponential written as a `B` source is reached by halving steps that overflow and then source stepping, so it takes more iterations than the built-in diode, and an expression's value is good to the solver's `reltol` rather than to rounding.
 
 #### Analyses
@@ -1645,7 +1645,7 @@ These are gaps a SPICE user would reasonably expect. They are plausible addition
 | Monte Carlo / worst-case / corner analysis | ✅ | `variation::monte_carlo` and `variation::corners`, over resistance, capacitance, inductance and source values (uniform or Gaussian, independent, seeded). Specs (`check_specs`) and ratings (`ratings_over`) at their worst run. No correlated tolerances, no device-model parameters, no `.mc` / `.step` cards, no derating or SOA yet |
 | `.four` (Fourier analysis) | ✅ | `sindr::fourier::Fourier`: harmonics, phases and THD of a transient signal, as ngspice's (last period, linear resample, 200 points by default). A deck's `.four f0 v(out) i(r1)` card parses into `ParsedNetlist::fourier`, one request per signal; ngspice's `nfreqs` and `fourgridsize` options aren't read, so a card always gets 9 harmonics on 200 points |
 | `.fft` on transient output | ✅ | `sindr::fourier::Fft`: a radix-2 FFT of a linear resample onto a power of two of points, windowed (Hann by default; rectangular, Hamming, Blackman, flat-top), one-sided and scaled to peak amplitude. No zero padding, no averaging of segments (Welch) |
-| `.meas` (measurements) | ⚠️ | `sindr::measure`: statistics, `FIND … AT`, `WHEN`, `TRIG`/`TARG`, plus rise/fall, settling and −3 dB in the API. No `FIND … WHEN`, `DERIV` or `PARAM=`; no currents on AC results |
+| `.meas` (measurements) | ⚠️ | `sindr::measure`: statistics, `FIND … AT`, `WHEN`, `TRIG`/`TARG`, plus rise/fall, settling and −3 dB in the API. No `FIND … WHEN`, `DERIV` or `PARAM=`; AC currents only of components with a branch current (no inductors) |
 | Periodic steady-state (PSS / shooting / harmonic balance) | ❌ | relevant for switching converters, RF |
 | S-parameter / two-port extraction | ❌ | |
 | Stability / loop-gain (Middlebrook, Tian) | ✅ | Tian's double injection at a 0 V probe source in series with the loop (`solve_loop_gain`): loop gain, crossovers, phase and gain margins. One break point at a time; no all-loops (`stb`-style) search |
@@ -1823,8 +1823,10 @@ pub struct AcPoint {
     /// op-amps, comparators, behavioural voltage sources, regulators),
     /// keyed by component id, with [`SimulationResult::branch_currents`]'
     /// sign convention: a source delivering power reads negative. It lists
-    /// the same components as [`solve_op`]'s `branch_currents`; a
-    /// transient's lists independent voltage sources only.
+    /// the same components as [`solve_op`]'s `branch_currents` except
+    /// inductors and transformer windings, which DC shorts into 0 V
+    /// sources and AC stamps as admittances; a transient's lists
+    /// independent voltage sources only.
     ///
     /// [`SimulationResult::branch_currents`]: crate::SimulationResult::branch_currents
     /// [`solve_op`]: crate::solve_op
@@ -1887,7 +1889,7 @@ impl AcResult {
     /// let first = &ac.points[0];
     /// assert!((first.magnitude("out").unwrap() - 1.0).abs() < 1e-3);
     /// let (f, v) = *ac.node_voltage_curve("out").last().unwrap();
-    /// assert_eq!(f, 1e5);
+    /// assert!((f - 1e5).abs() < 1e-6);
     /// assert!(v.norm() < 0.01);
     /// assert_eq!(ac.magnitude_curve("out").len(), 51);
     /// assert!(ac.node_voltage_curve("nope").is_empty());
@@ -1915,7 +1917,7 @@ impl AcResult {
     ///
     /// // Far above the corner, C is a short: −1 V / 1 kΩ.
     /// let (f, i) = *ac.branch_current_curve("V1").last().unwrap();
-    /// assert_eq!(f, 1e5);
+    /// assert!((f - 1e5).abs() < 1e-6);
     /// assert!((i.re + 1e-3).abs() < 1e-6 && i.im.abs() < 2e-6);
     /// assert!(ac.branch_current_curve("R1").is_empty());
     /// # Ok::<(), sindr::SimError>(())
@@ -4783,8 +4785,10 @@ A varactor: a diode used for its voltage-dependent junction capacitance.
 
 ```rust
 /// Varactor diode: voltage-dependent junction capacitance.
-/// Open circuit in DC (a 1 TΩ leak); voltage-dependent capacitor in
-/// transient; in AC, its capacitance at the DC bias point.
+/// Open circuit in DC (a 1 TΩ leak); in transient, the charge
+/// [`junction_charge`](sindr_devices::varactor::junction_charge) is
+/// integrated, so charge is conserved; in AC, its capacitance at the DC
+/// bias point.
 /// nodes: [anode, cathode]
 pub struct Varactor {
     /// Unique component identifier.
@@ -5326,15 +5330,17 @@ Jacobian rather than a finite-difference guess.
 | `i(src)` | current through a voltage-defined element (A): an independent or behavioural voltage source, VCVS, CCVS, op-amp output or regulator |
 | `time` | simulation time (s); 0 outside a transient |
 | `pi` | π |
-| `2.5`, `1e-3`, `4.7k`, `10meg`, `26m` | numbers, with SPICE's suffixes (`t g meg k m u n p f mil`) |
+| `2.5`, `1e-3`, `4.7k`, `10meg`, `26m` | numbers, with SPICE's suffixes (`t g meg k m u n p f a mil`) |
 | `+ - * / ^` (or `**`) | arithmetic; `^` binds tightest and to the right, so `-2^2` is −4 |
 | `== != < <= > >=`, `&& \|\| !` | comparisons and logic, 1 for true and 0 for false |
 | `c ? a : b` | `a` where `c` is non-zero, otherwise `b` |
 
 Functions: `abs sqrt exp ln log log10 sin cos tan asin acos atan sinh
 cosh tanh` (one argument; `log` is natural, as in ngspice), `atan2 pow
-pwr min max` (two), `limit(x, lo, hi)`, and the step-like `u` (1 for
-`x > 0`), `uramp` (`max(x, 0)`), `sgn`, `floor`, `ceil`. Function and
+pwr min max` (two), `limit(x, lo, hi)` (`x` clamped to `[lo, hi]`; ngspice 47's
+B-source `limit` is no clamp, so a deck using it differs there), and the
+step-like `u` (1 for `x > 0`, ½ at 0 as in ngspice), `uramp` (`max(x, 0)`),
+`sgn`, `floor`, `ceil`. Function and
 variable names ignore case; node and source names are kept as written.
 
 Steps, comparisons and the branches of `?:` have zero derivative, so
@@ -14442,8 +14448,8 @@ Varactor diode model: voltage-dependent junction capacitance.
 
 A varactor is a reverse-biased diode whose junction capacitance varies with
 applied voltage. In DC analysis it is an open circuit. In transient analysis
-the capacitance is evaluated at the previous timestep voltage (freeze-and-stamp).
-In AC analysis it is the capacitance at the DC bias point.
+its charge [`junction_charge`] is integrated, so charge is conserved. In AC
+analysis it is the capacitance at the DC bias point.
 
 ```rust
 /// Varactor diode parameters.
@@ -14468,6 +14474,16 @@ pub struct VaractorParams {
 /// For reverse bias (V < 0), capacitance increases correctly.
 /// For forward bias (V approaching phi), capacitance would diverge — clamp.
 pub fn junction_capacitance(v: f64, params: &VaractorParams) -> f64 { … }
+
+/// Stored charge (C) and capacitance (F) at `v` = anode − cathode (V): the
+/// integral of [`junction_capacitance`] from 0, so `dq/dv` is exactly that
+/// capacitance, clamp included. A transient integrates this charge, which
+/// conserves it over any swing.
+///
+/// `q = C_j0·φ/(1 − m)·(1 − (1 − v/φ)^(1−m))` up to 0.9·φ (with
+/// `−C_j0·φ·ln(1 − v/φ)` at m = 1), and linear in `v` at the clamped
+/// capacitance past it.
+pub fn junction_charge(v: f64, params: &VaractorParams) -> (f64, f64) { … }
 
 /// Compute the transient companion model for the varactor at `v_prev`
 /// (V, anode − cathode) over a step of `dt` seconds.

@@ -138,8 +138,10 @@ pub struct AcPoint {
     /// op-amps, comparators, behavioural voltage sources, regulators),
     /// keyed by component id, with [`SimulationResult::branch_currents`]'
     /// sign convention: a source delivering power reads negative. It lists
-    /// the same components as [`solve_op`]'s `branch_currents`; a
-    /// transient's lists independent voltage sources only.
+    /// the same components as [`solve_op`]'s `branch_currents` except
+    /// inductors and transformer windings, which DC shorts into 0 V
+    /// sources and AC stamps as admittances; a transient's lists
+    /// independent voltage sources only.
     ///
     /// [`SimulationResult::branch_currents`]: crate::SimulationResult::branch_currents
     /// [`solve_op`]: crate::solve_op
@@ -224,7 +226,7 @@ impl AcResult {
     /// let first = &ac.points[0];
     /// assert!((first.magnitude("out").unwrap() - 1.0).abs() < 1e-3);
     /// let (f, v) = *ac.node_voltage_curve("out").last().unwrap();
-    /// assert_eq!(f, 1e5);
+    /// assert!((f - 1e5).abs() < 1e-6);
     /// assert!(v.norm() < 0.01);
     /// assert_eq!(ac.magnitude_curve("out").len(), 51);
     /// assert!(ac.node_voltage_curve("nope").is_empty());
@@ -258,7 +260,7 @@ impl AcResult {
     ///
     /// // Far above the corner, C is a short: −1 V / 1 kΩ.
     /// let (f, i) = *ac.branch_current_curve("V1").last().unwrap();
-    /// assert_eq!(f, 1e5);
+    /// assert!((f - 1e5).abs() < 1e-6);
     /// assert!((i.re + 1e-3).abs() < 1e-6 && i.im.abs() < 2e-6);
     /// assert!(ac.branch_current_curve("R1").is_empty());
     /// # Ok::<(), sindr::SimError>(())
@@ -819,6 +821,15 @@ pub(crate) fn solve_ac_with(
     // Step 3: Frequency sweep
     let frequencies = generate_frequencies(config);
     let mut points = Vec::with_capacity(frequencies.len());
+    // The same branch currents as DC's `branch_currents`: each element's
+    // first branch row, when it exposes one.
+    let current_rows: Vec<(&str, usize)> = circuit
+        .components
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.device().exposes_branch_current())
+        .map(|(k, c)| (c.device().id(), num_nodes + ss_models.layout.branch(k)))
+        .collect();
 
     for &freq in &frequencies {
         let omega = 2.0 * std::f64::consts::PI * freq;
@@ -842,17 +853,9 @@ pub(crate) fn solve_ac_with(
             }
         }
 
-        // The same branch currents as DC's `branch_currents`: each element's
-        // first branch row, when it exposes one.
-        let branch_currents = circuit
-            .components
+        let branch_currents = current_rows
             .iter()
-            .enumerate()
-            .filter(|(_, c)| c.device().exposes_branch_current())
-            .map(|(k, c)| {
-                let row = num_nodes + ss_models.layout.branch(k);
-                (c.device().id().to_string(), solution[row])
-            })
+            .map(|&(id, row)| (id.to_string(), solution[row]))
             .collect();
 
         points.push(AcPoint {

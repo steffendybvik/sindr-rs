@@ -12,8 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.1]
 
 Correctness fixes across the solver, the FET models and the SPICE front
-end, and faster sweeps, AC and transients. Nothing breaks: the three
-additions are to non-exhaustive types.
+end, and faster sweeps, AC and transients. Code written for 0.3.0 still
+compiles: the three additions are to non-exhaustive types. Some results
+change at run time, though: the circuits and calls under Changed below
+that 0.3.0 accepted now fail, or give different values.
 
 ### Added
 
@@ -41,6 +43,22 @@ additions are to non-exhaustive types.
   mode now reaches. The simulator passed no such `vbs` before, but a
   caller of `threshold_voltage` or `mosfet_companion` with one gets a
   slightly lower threshold than 0.3.0's `sqrt(PHI − vbs)`.
+- `sindr_devices::mosfet::mosfet_companion` and `jfet::jfet_companion`
+  called with `vds < 0` return reverse-mode values (`id`, `gm`, `gds`
+  and the region of the device with drain and source swapped). The
+  JFET's old clamp on `vgs` is gone.
+- `MosfetResult::id_current` changes sign in reverse mode (the drain
+  pulled past the source). An NMOS with its gate tied to its source and
+  its drain pulled below the source now conducts through its channel,
+  not only its body diode, as in SPICE.
+- `validate_circuit`, and so every analysis, refuses a CCCS or CCVS
+  whose `control_source` has no branch current, an inductor included
+  (SPICE's F and H sense voltage sources only). 0.3.0 solved one
+  sensing an inductor in DC, and read 0 A in transient and AC. To sense
+  an inductor, put a 0 V source in series with it and sense that.
+- A SPICE SIN with a delay or a damping (`td` or `theta`) imports as
+  `Waveform::DampedSine`, not `Waveform::Sine`: code matching `Sine` on
+  an imported waveform falls into its wildcard arm for those.
 - A SPICE deck ends at its `.end`: lines after it are ignored. ngspice
   reads on, but its manual makes `.end` the last line. In an included
   file, `.end` is skipped and the rest of the file is read, as in

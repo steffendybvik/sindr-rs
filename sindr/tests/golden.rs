@@ -360,6 +360,14 @@ fn op_bjt_card() {
     check_op("op_bjt_card", &parse("op_bjt_card"), (OP_V, OP_I));
 }
 
+/// Emission coefficients above 1: each junction stays exponential up to
+/// 40·N·Vt, not a fixed 1.03 V, so NF = 2 at 1.3 V (and NR = 1.8 in
+/// saturation) carries ngspice's current, not a linear continuation's.
+#[test]
+fn op_bjt_high_n() {
+    check_op("op_bjt_high_n", &parse("op_bjt_high_n"), (OP_V, OP_I));
+}
+
 #[test]
 fn op_diode_series() {
     check_op("op_diode_series", &parse("op_diode_series"), (OP_V, OP_I));
@@ -1010,6 +1018,48 @@ fn ac_mosfet_card() {
     assert!((caps.cgd - 0.3e-9 * w * m).abs() < 1e-20);
     assert!((body.cjo - 5e-12 * m).abs() < 1e-20);
     check_ac("ac_mosfet_card", &circuit, "vg", "d", 5, (1e3, 1e9), OP_V);
+}
+
+/// An NMOS pass device in reverse mode with body effect: the drain is
+/// below the source, so the body (tied to the source) is forward-biased
+/// 0.93 V against the end acting as the source. The gain into RX's divider
+/// reads the device's whole dI/dVd there, gds + gm + gmbs.
+///
+/// A known difference from ngspice: its mos1load takes gmbs as
+/// gm·γ/(2·sarg), which isn't the slope of its own threshold once the
+/// body is forward-biased (there sarg follows the tangent √φ − vbs/(2√φ),
+/// whose slope is γ/(2√φ)). sindr's AC is the exact slope of the DC curve,
+/// checked here against two operating points; ngspice's gain is 11 % lower.
+#[test]
+fn ac_mosfet_reverse_body() {
+    let case = "ac_mosfet_reverse_body";
+    let circuit = parse(case);
+    let ac = solve_ac(&circuit, &AcConfig::new("vx", 1e3, 1e6, 4)).unwrap();
+    let gain = ac.points[0].node_voltages["d"].norm();
+
+    // The DC slope dV(d)/dV(x), by a central difference.
+    let vd_at = |vx: f64| {
+        let mut c = circuit.clone();
+        for comp in &mut c.components {
+            if let CircuitElement::VoltageSource(v) = comp {
+                if v.id == "vx" {
+                    v.voltage = vx;
+                }
+            }
+        }
+        solve_op(&c).unwrap().node_voltages["d"]
+    };
+    let h = 1e-4;
+    let slope = (vd_at(0.5 + h) - vd_at(0.5 - h)) / (2.0 * h);
+    assert!((gain - slope).abs() < 1e-6, "AC {gain}, DC slope {slope}");
+    for p in &ac.points {
+        assert!((p.node_voltages["d"].norm() - gain).abs() < 1e-12);
+    }
+
+    // ngspice's figure, kept to show the difference stays what it is.
+    let ngspice = Golden::load(case).column("mag")[0];
+    assert!((ngspice - 0.502_731_924).abs() < 1e-8, "{ngspice}");
+    assert!((gain / ngspice - 1.122).abs() < 1e-3, "{gain} vs {ngspice}");
 }
 
 /// A P-channel JFET with an area factor: `IDSS = BETA·VTO²·area`.
@@ -2769,4 +2819,24 @@ fn tran_switched_buck() {
         },
     );
     check.finish();
+}
+
+/// The reported collector current is the one the DC solve balances, Early
+/// effect included: `BjtResult::ic` and the component's current equal what
+/// the collector supply delivers, less GMIN's 1e-12 S across the device.
+#[test]
+fn bjt_reported_ic_includes_the_early_effect() {
+    let deck = "* early\nV1 b 0 0.65\nV2 c 0 10\nQ1 c b 0 qm\n\
+                .model qm NPN IS=1e-14 BF=100 VAF=50\n.end\n";
+    let circuit = sindr::spice::parse_str(deck).unwrap().circuit;
+    let op = solve_op(&circuit).unwrap();
+    let drawn = -source_current(&op, "v2");
+    let bjt = op.bjt("q1").unwrap();
+    assert!((bjt.ic - drawn).abs() < 1e-10, "{} vs {drawn}", bjt.ic);
+    assert!((bjt.ib + source_current(&op, "v1")).abs() < 1e-11);
+    assert!((bjt.ie + bjt.ic + bjt.ib).abs() < 1e-18);
+    let component = op.component_results.iter().find(|c| c.id == "q1").unwrap();
+    assert!((component.current_through - drawn).abs() < 1e-10);
+    // Vce/VAF = 0.2 above the transport current IS·exp(Vbe/Vt).
+    assert!(drawn > 1.19 * bjt.ib * 100.0 && drawn < 1.21 * bjt.ib * 100.0);
 }

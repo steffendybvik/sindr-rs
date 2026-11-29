@@ -333,27 +333,28 @@ impl Measurable for TempSweepResult {
 
 impl Measurable for AcResult {
     fn trace(&self, signal: &Signal) -> Result<Vec<(f64, f64)>, String> {
-        let (node, reference) = match &signal.quantity {
-            Quantity::Voltage { node, reference } => (node, reference.as_deref()),
-            Quantity::Current { .. } => {
-                return Err(format!(
-                    "`{signal}`: AC results hold node voltages only, not currents"
-                ))
-            }
-        };
-        let phasor = |p: &crate::ac_analysis::AcPoint, n: &str| -> Result<Complex64, String> {
-            p.node_voltages
-                .get(n)
-                .copied()
+        let node = |p: &crate::ac_analysis::AcPoint, n: &str| -> Result<Complex64, String> {
+            p.voltage(n)
                 .ok_or_else(|| format!("no node `{n}` in the result"))
+        };
+        let phasor = |p: &crate::ac_analysis::AcPoint| -> Result<Complex64, String> {
+            match &signal.quantity {
+                Quantity::Voltage { node: n, reference } => {
+                    let v = node(p, n)?;
+                    match reference {
+                        Some(r) => Ok(v - node(p, r)?),
+                        None => Ok(v),
+                    }
+                }
+                Quantity::Current { component } => p
+                    .branch_current(component)
+                    .ok_or_else(|| format!("`{component}` has no branch current in the AC result")),
+            }
         };
         let mut trace = Vec::with_capacity(self.points.len());
         let mut previous_phase: Option<f64> = None;
         for p in &self.points {
-            let mut v = phasor(p, node)?;
-            if let Some(r) = reference {
-                v -= phasor(p, r)?;
-            }
+            let v = phasor(p)?;
             let y = match signal.view {
                 View::Value => v.norm(),
                 View::Db => 20.0 * v.norm().log10(),
@@ -1369,7 +1370,17 @@ mod tests {
         assert!(current
             .unwrap_err()
             .to_string()
-            .contains("node voltages only"));
+            .contains("has no branch current"));
+        // A source's current: |I| = |V(in) − V(out)| / R at every point.
+        let i_max = Measurement::new("i", Measure::stat(Signal::i("V1"), Stat::Max))
+            .on(&ac)
+            .unwrap();
+        let expect = ac
+            .points
+            .iter()
+            .map(|p| (p.voltage("in").unwrap() - p.voltage("out").unwrap()).norm() / 1e3)
+            .fold(0.0, f64::max);
+        close(i_max, expect, 1e-12);
     }
 
     #[test]
