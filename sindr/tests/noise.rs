@@ -288,7 +288,8 @@ fn thermistor_and_photoresistor_noise_is_4ktr() {
 /// Every junction carries `2q·I` of shot noise. Driven by 1 mA from a
 /// current source, the transfer from its own terminals to the output is
 /// the analysis' gain, so its share is `2q·1 mA·gain²`. A Zener is solved
-/// as its diode card, so it lands in the diode's arm.
+/// as its diode card, whose 1 Ω RS sits in front of the junction: its shot
+/// noise reaches the terminals through RS's divider, `1/(1 + RS·g_j)²`.
 #[test]
 fn junction_shot_noise_is_2qi() {
     let nodes = || -> [sindr::NodeId; 2] { ["a".into(), "0".into()] };
@@ -319,12 +320,18 @@ fn junction_shot_noise_is_2qi() {
     ];
     for device in devices {
         let name = format!("{device:?}");
+        let behind = if matches!(device, CircuitElement::ZenerDiode(_)) {
+            let g_j = 1e-3 / (K * T_NOM / Q);
+            1.0 / (1.0 + 1.0 * g_j).powi(2)
+        } else {
+            1.0
+        };
         let circuit = Circuit::new("0", vec![isrc("a", 1e-3), device]);
         let noise = solve_noise(&circuit, &config("a", "I1", (10.0, 1e3), 3)).unwrap();
         for p in &noise.points {
             let shot = share(&noise, 0, "D1", NoiseKind::Shot);
             assert!(
-                close(shot, 2.0 * Q * 1e-3 * p.gain * p.gain, 1e-6),
+                close(shot, 2.0 * Q * 1e-3 * p.gain * p.gain * behind, 1e-6),
                 "{name}"
             );
         }
