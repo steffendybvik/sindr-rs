@@ -1521,7 +1521,7 @@ fn meas_signal(word: &str) -> Result<crate::measure::Signal, String> {
     match func {
         "v" | "vm" => Ok(voltage(View::Value)),
         "vdb" => Ok(voltage(View::Db)),
-        "vp" => Ok(voltage(View::Phase)),
+        "vp" => Ok(voltage(View::PhaseRadians)),
         "i" if args.len() == 1 => Ok(Signal::i(args[0])),
         "vr" | "vi" => Err(format!(
             "`{word}`: real and imaginary parts aren't supported; use `vm`, `vdb` or `vp`"
