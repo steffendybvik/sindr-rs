@@ -15,15 +15,17 @@
 //! | `i(src)` | current through a voltage-defined element (A): an independent or behavioural voltage source, VCVS, CCVS, op-amp output or regulator |
 //! | `time` | simulation time (s); 0 outside a transient |
 //! | `pi` | π |
-//! | `2.5`, `1e-3`, `4.7k`, `10meg`, `26m` | numbers, with SPICE's suffixes (`t g meg k m u n p f mil`) |
+//! | `2.5`, `1e-3`, `4.7k`, `10meg`, `26m` | numbers, with SPICE's suffixes (`t g meg k m u n p f a mil`) |
 //! | `+ - * / ^` (or `**`) | arithmetic; `^` binds tightest and to the right, so `-2^2` is −4 |
 //! | `== != < <= > >=`, `&& \|\| !` | comparisons and logic, 1 for true and 0 for false |
 //! | `c ? a : b` | `a` where `c` is non-zero, otherwise `b` |
 //!
 //! Functions: `abs sqrt exp ln log log10 sin cos tan asin acos atan sinh
 //! cosh tanh` (one argument; `log` is natural, as in ngspice), `atan2 pow
-//! pwr min max` (two), `limit(x, lo, hi)`, and the step-like `u` (1 for
-//! `x > 0`), `uramp` (`max(x, 0)`), `sgn`, `floor`, `ceil`. Function and
+//! pwr min max` (two), `limit(x, lo, hi)` (`x` clamped to `[lo, hi]`; ngspice 47's
+//! B-source `limit` is no clamp, so a deck using it differs there), and the
+//! step-like `u` (1 for `x > 0`, ½ at 0 as in ngspice), `uramp` (`max(x, 0)`),
+//! `sgn`, `floor`, `ceil`. Function and
 //! variable names ignore case; node and source names are kept as written.
 //!
 //! Steps, comparisons and the branches of `?:` have zero derivative, so
@@ -769,6 +771,7 @@ impl Parser<'_> {
                 Some('n') => 1e-9,
                 Some('p') => 1e-12,
                 Some('f') => 1e-15,
+                Some('a') => 1e-18,
                 _ => 1.0,
             }
         };
@@ -825,7 +828,16 @@ fn call(func: Func, x: &[f64]) -> f64 {
         Func::Sinh => x[0].sinh(),
         Func::Cosh => x[0].cosh(),
         Func::Tanh => x[0].tanh(),
-        Func::U => f64::from(u8::from(x[0] > 0.0)),
+        // ngspice's u is ½ at 0.
+        Func::U => {
+            if x[0] > 0.0 {
+                1.0
+            } else if x[0] < 0.0 {
+                0.0
+            } else {
+                0.5
+            }
+        }
         Func::Uramp => x[0].max(0.0),
         Func::Sgn => {
             if x[0] > 0.0 {
@@ -883,7 +895,7 @@ impl Dual {
     fn chain(mut self, v: f64, slope: f64) -> Dual {
         self.v = v;
         for d in &mut self.d {
-            *d *= slope;
+            *d = scaled(slope, *d);
         }
         self
     }
@@ -892,9 +904,20 @@ impl Dual {
     fn combine(mut self, alpha: f64, other: &Dual, beta: f64, v: f64) -> Dual {
         self.v = v;
         for (d, o) in self.d.iter_mut().zip(&other.d) {
-            *d = alpha * *d + beta * o;
+            *d = scaled(alpha, *d) + scaled(beta, *o);
         }
         self
+    }
+}
+
+/// `k·d`, where a variable the term doesn't depend on (`d` = 0) stays at 0
+/// even when the slope `k` is infinite or NaN: `v(a) + sqrt(v(b))` at
+/// `b` = 0 still has slope 1 in `a`.
+fn scaled(k: f64, d: f64) -> f64 {
+    if d == 0.0 {
+        0.0
+    } else {
+        k * d
     }
 }
 
@@ -937,10 +960,11 @@ fn eval_dual(node: &Node, values: &[f64], n: usize) -> Dual {
                     } else {
                         bv * av.powf(bv - 1.0)
                     };
-                    let db = if b.d.iter().all(|d| *d == 0.0) {
+                    // `ln|a|` as `pow` takes it; at a^b = 0 the term is 0.
+                    let db = if v == 0.0 || b.d.iter().all(|d| *d == 0.0) {
                         0.0
                     } else {
-                        v * av.ln()
+                        v * av.abs().ln()
                     };
                     a.combine(da, &b, db, v)
                 }
@@ -999,7 +1023,7 @@ fn eval_dual(node: &Node, values: &[f64], n: usize) -> Dual {
                         (false, Func::Pow) => e * base.powf(e - 1.0),
                         (false, _) => e * base.abs().powf(e - 1.0),
                     };
-                    let db = if b.d.iter().all(|d| *d == 0.0) {
+                    let db = if v == 0.0 || b.d.iter().all(|d| *d == 0.0) {
                         0.0
                     } else {
                         v * base.abs().ln()
@@ -1211,7 +1235,7 @@ mod tests {
             ("sinh(0)", 0.0),
             ("cosh(0)", 1.0),
             ("tanh(0)", 0.0),
-            ("u(1)+u(0)", 1.0),
+            ("u(1)+u(0)+u(-1)", 1.5),
             ("uramp(-1)+uramp(2)", 2.0),
             ("sgn(-3)+sgn(0)+sgn(5)", 0.0),
             ("floor(1.5)+ceil(1.5)", 3.0),
@@ -1293,6 +1317,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An infinite or NaN slope in one term (`sqrt` at 0, `ln` of 0 or a
+    /// negative base) must not touch the slope in a variable it doesn't
+    /// depend on: `0·∞` used to make it NaN, stamped as 0.
+    #[test]
+    fn an_infinite_slope_leaves_the_other_gradients_alone() {
+        let cases: [(&str, [f64; 2], [f64; 2]); 6] = [
+            ("v(a)+sqrt(v(b))", [3.0, 0.0], [1.0, f64::INFINITY]),
+            ("2*v(a)+acos(v(b))", [0.5, 1.0], [2.0, f64::NEG_INFINITY]),
+            ("v(a)^v(b)", [0.0, 1.0], [1.0, 0.0]),
+            ("pow(v(a),v(b))", [0.0, 1.0], [1.0, 0.0]),
+            ("pwr(v(a),v(b))", [0.0, 1.0], [1.0, 0.0]),
+            ("v(a)^v(b)", [-2.0, 2.0], [-4.0, 4.0 * 2f64.ln()]),
+        ];
+        for (text, at, want) in cases {
+            let x = e(text);
+            let mut g = [0.0; 2];
+            x.evaluate_with_gradient(&at, &mut g);
+            assert_eq!(g[0], want[0], "{text} ∂/∂a at {at:?}");
+            if want[1].is_finite() {
+                assert!((g[1] - want[1]).abs() < 1e-12, "{text} ∂/∂b: {}", g[1]);
+            } else {
+                assert!(!g[1].is_finite(), "{text} ∂/∂b: {}", g[1]);
+            }
+        }
+        // One variable through both terms keeps its finite part.
+        let x = e("v(a)+sqrt(abs(v(a)-v(b)))");
+        let mut g = [0.0; 2];
+        x.evaluate_with_gradient(&[1.0, 1.0], &mut g);
+        assert!(!g[0].is_finite() && !g[1].is_finite());
+    }
+
+    #[test]
+    fn u_is_a_half_at_zero_and_atto_is_a_suffix() {
+        assert_eq!(e("u(0)").evaluate(&[]), 0.5);
+        assert_eq!(e("1a").evaluate(&[]), 1e-18);
+        assert!((e("3amp").evaluate(&[]) - 3e-18).abs() < 1e-30);
     }
 
     #[test]

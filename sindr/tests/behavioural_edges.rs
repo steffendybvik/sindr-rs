@@ -444,10 +444,15 @@ fn an_ideal_rectifier_in_a_loop_converges() {
     }
 }
 
-/// A switch whose threshold sits right at its operating point.
+/// A switch whose threshold sits right at its operating point. `u` is ½
+/// at 0, as in ngspice, so it sits halfway.
 #[test]
 fn a_switch_threshold_at_the_operating_point() {
-    for expr in ["v(in) > 1 ? 5 : 0", "5*u(v(in) - 1)", "5*(v(in) >= 1)"] {
+    for (expr, want) in [
+        ("v(in) > 1 ? 5 : 0", 0.0),
+        ("5*u(v(in) - 1)", 2.5),
+        ("5*(v(in) >= 1)", 5.0),
+    ] {
         let result = solve_op(&circuit(vec![
             v("v1", "in", "0", 1.0),
             b("b1", "out", "0", V, expr),
@@ -455,7 +460,7 @@ fn a_switch_threshold_at_the_operating_point() {
         ]))
         .unwrap_or_else(|e| panic!("{expr}: {e}"));
         let out = result.node_voltages["out"];
-        assert!(out == 0.0 || out == 5.0, "{expr}: {out}");
+        assert_eq!(out, want, "{expr}");
     }
 }
 
@@ -868,5 +873,27 @@ fn display_round_trips_every_function_bit_for_bit() {
             again.evaluate(&values).to_bits(),
             "{text}"
         );
+    }
+}
+
+/// `.tf` reads the B source's gradient. A term with an infinite slope in
+/// another variable (`sqrt` at 0) used to zero the gain.
+#[test]
+fn small_signal_gain_survives_an_infinite_slope_elsewhere() {
+    use sindr::{solve_tf, TfConfig, TfOutput};
+    for (expr, a, b, want) in [
+        ("v(a)+sqrt(v(b))", 3.0, 0.0, 1.0),
+        ("v(a)^v(b)", 0.0, 1.0, 1.0),
+        ("v(a)^v(b)", -2.0, 2.0, -4.0),
+        ("tanh(v(a))*v(b)", 0.3, 0.7, 0.7 / 0.3f64.cosh().powi(2)),
+    ] {
+        let c = circuit(vec![
+            v("va", "a", "0", a),
+            v("vb", "b", "0", b),
+            self::b("b1", "out", "0", V, expr),
+            r("r1", "out", "0", 1e3),
+        ]);
+        let tf = solve_tf(&c, &TfConfig::new(TfOutput::voltage("out"), "va")).unwrap();
+        close(tf.gain, want, 1e-9);
     }
 }
