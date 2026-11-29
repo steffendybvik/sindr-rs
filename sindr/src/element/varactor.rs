@@ -4,15 +4,17 @@ use crate::error::SimError;
 use crate::handle::NodeId;
 use crate::stamp::{stamp_companion_at, stamp_resistor_at};
 
-use super::{AcStamp, DcStamp, Device, Report, TranStamp};
+use super::{AcStamp, Check, DcStamp, Device, Report, TranStamp};
 use crate::ratings::{RatingKind, RatingProbe};
 
 #[cfg(feature = "spice")]
 use crate::spice::export::{unsupported, Deck, ExportError};
 
 /// Varactor diode: voltage-dependent junction capacitance.
-/// Open circuit in DC (a 1 TΩ leak); voltage-dependent capacitor in
-/// transient; in AC, its capacitance at the DC bias point.
+/// Open circuit in DC (a 1 TΩ leak); in transient, the charge
+/// [`junction_charge`](sindr_devices::varactor::junction_charge) is
+/// integrated, so charge is conserved; in AC, its capacitance at the DC
+/// bias point.
 /// nodes: [anode, cathode]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -30,8 +32,8 @@ pub struct Varactor {
 impl Device for Varactor {
     device_identity!();
 
-    /// Open at DC. Over a step its current is the companion the step was
-    /// solved with, at the junction capacitance of the step's start.
+    /// Open at DC. Over a step its current is the rate of change of its
+    /// charge; its history holds the charge.
     fn report(&self, r: &mut Report<'_>) {
         let v = r.across(0, 1);
         let Some(step) = r.step() else {
@@ -39,10 +41,9 @@ impl Device for Varactor {
             return;
         };
         let history = r.capacitor(0);
-        let cj = sindr_devices::varactor::junction_capacitance(history.x1, &self.params);
-        let (g, i_hist) = step.integ.capacitor(cj, &history);
-        let i = g * v + i_hist;
-        r.set_capacitor(0, history.push(v, i));
+        let (q, _) = sindr_devices::varactor::junction_charge(v, &self.params);
+        let i = step.integ.charge_current(q, &history);
+        r.set_capacitor(0, history.push(q, i));
         r.port(&self.id, v, i);
     }
 
@@ -69,14 +70,27 @@ impl Device for Varactor {
         Ok(())
     }
 
-    /// Its capacitance linearised at the voltage the step starts from.
+    /// Its charge, linearised at the Newton iterate.
     fn stamp_transient(&self, s: &mut TranStamp<'_>) -> Result<(), SimError> {
-        let history = s.capacitor(0);
-        let c = sindr_devices::varactor::junction_capacitance(history.x1, &self.params);
-        let (g, i_hist) = s.integ.capacitor(c, history);
         let nodes = s.nodes();
+        let [a, b] = nodes;
+        let v = s.voltage(a) - s.voltage(b);
+        let (q, c) = sindr_devices::varactor::junction_charge(v, &self.params);
+        let (g, i_hist) = s.integ.charge(q, c, v, s.capacitor(0));
         stamp_companion_at(s.system, nodes, g, i_hist);
         Ok(())
+    }
+
+    /// Its charge depends on its voltage, so a transient iterates it.
+    fn is_nonlinear(&self) -> bool {
+        true
+    }
+
+    fn validate(&self) -> Result<(), SimError> {
+        let check = Check::new(&self.id);
+        check.non_negative("params.cj0", self.params.cj0, " F")?;
+        check.positive("params.phi", self.params.phi, " V")?;
+        check.non_negative("params.m", self.params.m, "")
     }
 
     fn capacitor_histories(&self) -> usize {

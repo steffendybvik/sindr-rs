@@ -144,10 +144,18 @@ impl Device for Jfet {
     }
 
     fn validate(&self) -> Result<(), SimError> {
+        let check = Check::new(&self.id);
+        check.non_negative("idss", self.idss, " A")?;
+        // The square law divides by vp: either sign, but not 0.
+        if !(self.vp.is_finite() && self.vp != 0.0) {
+            return Err(check.fail(format_args!(
+                "vp {} V must be a non-zero, finite pinch-off voltage",
+                self.vp
+            )));
+        }
         let Some(caps) = &self.parasitic_caps else {
             return Ok(());
         };
-        let check = Check::new(&self.id);
         check.non_negative("parasitic_caps.cgs", caps.cgs, " F")?;
         check.non_negative("parasitic_caps.cgd", caps.cgd, " F")?;
         check.positive("parasitic_caps.pb", caps.pb, " V")?;

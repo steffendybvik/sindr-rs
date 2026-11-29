@@ -1462,9 +1462,14 @@ fn initial_histories(
     let mut parasitic: FastMap<History> = FastMap::default();
     for component in &circuit.components {
         match component {
-            CircuitElement::Capacitor(Capacitor { nodes, .. })
-            | CircuitElement::Varactor(Varactor { nodes, .. }) => {
+            CircuitElement::Capacitor(Capacitor { nodes, .. }) => {
                 caps.push(across(&nodes[0], &nodes[1]));
+            }
+            // A varactor's history holds its charge.
+            CircuitElement::Varactor(Varactor { nodes, params, .. }) => {
+                let v = ic(&nodes[0]) - ic(&nodes[1]);
+                let (q, _) = sindr_devices::varactor::junction_charge(v, params);
+                caps.push(History::at(q));
             }
             CircuitElement::Inductor(Inductor {
                 id,

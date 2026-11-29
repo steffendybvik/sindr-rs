@@ -181,7 +181,13 @@ impl Device for Mosfet {
     fn validate(&self) -> Result<(), SimError> {
         let check = Check::new(&self.id);
         check.non_negative("params.kf", self.params.kf, "")?;
-        check.positive("params.af", self.params.af, "")
+        check.positive("params.af", self.params.af, "")?;
+        check.non_negative("params.gamma", self.params.gamma, " V^0.5")?;
+        // The body effect takes √PHI: none to take with PHI ≤ 0.
+        if self.params.gamma > 0.0 {
+            check.positive("params.phi", self.params.phi, " V")?;
+        }
+        Ok(())
     }
 
     #[cfg(feature = "spice")]

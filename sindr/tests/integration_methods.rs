@@ -169,9 +169,10 @@ fn trapezoidal_rings_on_a_stiff_time_constant_and_gear2_does_not() {
     assert!(err.last().unwrap().abs() > 9e-4, "{err:?}");
 }
 
-/// A varactor charged through a resistor settles at exactly the source
-/// voltage, as any capacitor does. Its companion used to inject its history
-/// current with the wrong sign, which left it about 1e-3 short.
+/// A varactor charged through a resistor settles at the source voltage, as
+/// any capacitor does, less the 1 kΩ / 1 TΩ divider of the solver's gmin
+/// shunt. Its companion used to inject its history current with the wrong
+/// sign, which left it about 1e-3 short.
 #[test]
 fn varactor_settles_at_the_source_voltage() {
     let varactor = circuit(vec![
@@ -190,6 +191,7 @@ fn varactor_settles_at_the_source_voltage() {
             "out",
         );
         let last = *v.last().unwrap();
-        assert!((last + 2.0).abs() < 1e-9, "{m:?}: settled at {last}");
+        let want = -2.0 * 1e12 / (1e12 + 1e3);
+        assert!((last - want).abs() < 1e-12, "{m:?}: settled at {last}");
     }
 }

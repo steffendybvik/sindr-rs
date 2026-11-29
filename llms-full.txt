@@ -485,7 +485,7 @@ CircuitElement::Varactor(Varactor {
 })
 ```
 
-Varactors are purely reactive — treated as open circuit in DC, as their junction capacitance at the bias point in AC, and stamped as a voltage-dependent capacitor `C_j(V) = cj0 / (1 - V/phi)^m` each transient timestep. Always triggers transient analysis.
+Varactors are purely reactive — treated as open circuit in DC, as their junction capacitance at the bias point in AC, and in transient as the charge `Q(V)`, the integral of `C_j(V) = cj0 / (1 - V/phi)^m`, solved by Newton-Raphson each step so charge is conserved over any swing. Always triggers transient analysis. `phi` must be positive.
 
 #### Transistors
 
@@ -1370,7 +1370,7 @@ A definition the solver refuses carries its cause as fields, so match on the var
 | Only linear elements | Direct MNA (LU factorisation) |
 | Nonlinear elements (diodes, BJTs, MOSFETs, IGBTs, comparators…) | Newton-Raphson iteration |
 | Reactive elements (C, L, Varactor, Transformer, parasitic caps, a diode whose model sets `cjo` or `tt`) or waveform sources | Transient (Gear-2 by default) |
-| Both reactive and nonlinear | Transient with per-step Newton-Raphson |
+| Both reactive and nonlinear (a varactor is both) | Transient with per-step Newton-Raphson |
 
 The transient solver steps up to `tstep` (or `tmax`, if smaller), shortens a step where the local truncation error would exceed SPICE's default tolerances (RELTOL 1e-3, VNTOL 1 µV, TRTOL 7), and lands exactly on every corner of a source waveform. A step whose Newton-Raphson solve fails is halved and retried. One that fails even at a millionth of `tstep` is a regenerative edge with nothing to slow it (a multivibrator's or Schmitt trigger's, transistors without junction capacitance): the node voltages jump while the capacitors hold theirs, and the stepper follows the jump by pseudo-transient continuation, then restarts the integration after it. `stats.jumped_steps` counts those.
 
@@ -4783,8 +4783,10 @@ A varactor: a diode used for its voltage-dependent junction capacitance.
 
 ```rust
 /// Varactor diode: voltage-dependent junction capacitance.
-/// Open circuit in DC (a 1 TΩ leak); voltage-dependent capacitor in
-/// transient; in AC, its capacitance at the DC bias point.
+/// Open circuit in DC (a 1 TΩ leak); in transient, the charge
+/// [`junction_charge`](sindr_devices::varactor::junction_charge) is
+/// integrated, so charge is conserved; in AC, its capacitance at the DC
+/// bias point.
 /// nodes: [anode, cathode]
 pub struct Varactor {
     /// Unique component identifier.
@@ -14435,8 +14437,8 @@ Varactor diode model: voltage-dependent junction capacitance.
 
 A varactor is a reverse-biased diode whose junction capacitance varies with
 applied voltage. In DC analysis it is an open circuit. In transient analysis
-the capacitance is evaluated at the previous timestep voltage (freeze-and-stamp).
-In AC analysis it is the capacitance at the DC bias point.
+its charge [`junction_charge`] is integrated, so charge is conserved. In AC
+analysis it is the capacitance at the DC bias point.
 
 ```rust
 /// Varactor diode parameters.
@@ -14461,6 +14463,16 @@ pub struct VaractorParams {
 /// For reverse bias (V < 0), capacitance increases correctly.
 /// For forward bias (V approaching phi), capacitance would diverge — clamp.
 pub fn junction_capacitance(v: f64, params: &VaractorParams) -> f64 { … }
+
+/// Stored charge (C) and capacitance (F) at `v` = anode − cathode (V): the
+/// integral of [`junction_capacitance`] from 0, so `dq/dv` is exactly that
+/// capacitance, clamp included. A transient integrates this charge, which
+/// conserves it over any swing.
+///
+/// `q = C_j0·φ/(1 − m)·(1 − (1 − v/φ)^(1−m))` up to 0.9·φ (with
+/// `−C_j0·φ·ln(1 − v/φ)` at m = 1), and linear in `v` at the clamped
+/// capacitance past it.
+pub fn junction_charge(v: f64, params: &VaractorParams) -> (f64, f64) { … }
 
 /// Compute the transient companion model for the varactor at `v_prev`
 /// (V, anode − cathode) over a step of `dt` seconds.
