@@ -751,3 +751,65 @@ fn relay_coil_matches_series_resistor_and_inductor() {
         assert!(last.node_voltages["coil"] > 9.5, "{method:?}");
     }
 }
+
+/// A varactor in series with a fixed capacitor, driven 0 → −20 V → 0 V.
+/// Node `out` holds no net charge, so `C1·(v − v_in) + Q(v) = 0` with
+/// `Q(v) = C_j0·φ/(1 − m)·(1 − (1 − v/φ)^(1−m))`: at −20 V that pins
+/// `v(out)`, and back at 0 V it must return to exactly 0. Integrating a
+/// frozen C(v) instead left 0.35 V on the node.
+#[test]
+fn varactor_conserves_charge_over_a_swing() {
+    use sindr::element::Varactor;
+    use sindr::{VaractorParams, Waveform};
+    let params = VaractorParams {
+        cj0: 10e-12,
+        phi: 0.7,
+        m: 0.5,
+    };
+    let c1 = 10e-12;
+    let circuit = circuit(vec![
+        CircuitElement::VoltageSource(VoltageSource {
+            id: "V1".into(),
+            nodes: ["in".into(), "0".into()],
+            voltage: 0.0,
+            waveform: Some(Waveform::Pwl {
+                points: vec![(0.0, 0.0), (1e-6, -20.0), (2e-6, 0.0)],
+            }),
+        }),
+        capacitor("C1", "in", "out", c1),
+        CircuitElement::Varactor(Varactor {
+            id: "D1".into(),
+            nodes: ["out".into(), "0".into()],
+            params: params.clone(),
+        }),
+    ]);
+    let data = solve_transient(&circuit, &TransientConfig::new(3e-6, 50e-9))
+        .unwrap()
+        .transient
+        .unwrap();
+    let at = |t: f64| {
+        data.timesteps
+            .iter()
+            .find(|s| (s.time - t).abs() < 1e-15)
+            .unwrap_or_else(|| panic!("no step at {t}"))
+            .node_voltages["out"]
+    };
+    let q = |v: f64| {
+        params.cj0 * params.phi / (1.0 - params.m)
+            * (1.0 - (1.0 - v / params.phi).powf(1.0 - params.m))
+    };
+    let (mut lo, mut hi) = (-20.0, 0.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if c1 * (mid + 20.0) + q(mid) > 0.0 {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let want = 0.5 * (lo + hi);
+    // Within Newton's voltage tolerance and the 1 TΩ DC leak's drift.
+    assert!((at(1e-6) - want).abs() < 1e-5, "{} vs {want}", at(1e-6));
+    let end = data.timesteps.last().unwrap().node_voltages["out"];
+    assert!(end.abs() < 1e-5, "{end}");
+}

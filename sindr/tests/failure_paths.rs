@@ -662,3 +662,66 @@ mod decks {
         }
     }
 }
+
+/// Device parameters a model can't evaluate are refused up front, naming
+/// the field, instead of solving to NaN (`InvalidSolution`) or to a silent
+/// 1 µF varactor.
+#[test]
+fn unusable_fet_and_varactor_parameters_are_refused() {
+    use sindr::element::{Jfet, Mosfet, Varactor};
+    use sindr::{JfetKind, MosfetKind, VaractorParams};
+    use sindr_devices::mosfet::MosfetParams;
+    let mosfet = CircuitElement::Mosfet(Mosfet {
+        id: "M1".into(),
+        nodes: ["g".into(), "d".into(), "0".into()],
+        kind: MosfetKind::Nmos,
+        params: MosfetParams {
+            gamma: 0.5,
+            phi: -0.6,
+            ..MosfetParams::default_nmos()
+        },
+        parasitic_caps: None,
+        body_diode: None,
+    });
+    let jfet = CircuitElement::Jfet(Jfet {
+        id: "J1".into(),
+        nodes: ["g".into(), "d".into(), "0".into()],
+        kind: JfetKind::NChannel,
+        idss: 10e-3,
+        vp: 0.0,
+        parasitic_caps: None,
+    });
+    let varactor = |phi: f64| {
+        CircuitElement::Varactor(Varactor {
+            id: "D1".into(),
+            nodes: ["g".into(), "d".into()],
+            params: VaractorParams {
+                phi,
+                ..Default::default()
+            },
+        })
+    };
+    for (element, id, field) in [
+        (mosfet, "M1", "params.phi"),
+        (jfet, "J1", "vp"),
+        (varactor(0.0), "D1", "params.phi"),
+        (varactor(-0.7), "D1", "params.phi"),
+    ] {
+        let circuit = Circuit::new(
+            "0",
+            vec![
+                v("V1", "g", "0", 1.0),
+                v("V2", "s", "0", 5.0),
+                r("R1", "s", "d", 1e3),
+                element,
+            ],
+        );
+        match validate_circuit(&circuit) {
+            Err(SimError::InvalidComponent { id: got, reason }) => {
+                assert_eq!(got, id);
+                assert!(reason.starts_with(field), "{reason}");
+            }
+            other => panic!("{id}: expected InvalidComponent, got {other:?}"),
+        }
+    }
+}
