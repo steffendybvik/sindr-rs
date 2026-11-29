@@ -406,6 +406,31 @@ fn current_controlled_source_reading_a_resistor() {
     }
 }
 
+/// An inductor has no branch row in transient or AC, so it's refused in
+/// every analysis (SPICE's F and H sense voltage sources only), and the
+/// reason says how to sense it.
+#[test]
+fn current_controlled_source_reading_an_inductor() {
+    for (circuit, id) in current_controlled("L1").iter().zip(["F1", "H1"]) {
+        let mut circuit = circuit.clone();
+        circuit.components.push(CircuitElement::Inductor(Inductor {
+            id: "L1".into(),
+            nodes: ["a".into(), "c".into()],
+            inductance: 1e-3,
+            saturation: None,
+        }));
+        circuit.components.push(r("R3", "c", "0", 1e3));
+        every_analysis_fails(&circuit, |analysis, err| match err {
+            SimError::InvalidComponent { id: got, reason } => {
+                assert_eq!(got, id, "{analysis}");
+                assert!(reason.contains("`L1` has no branch current"), "{reason}");
+                assert!(reason.contains("0 V voltage source in series"), "{reason}");
+            }
+            other => panic!("{analysis}: expected InvalidComponent, got {other:?}"),
+        });
+    }
+}
+
 /// With its control a voltage source, each solves. V1's branch current
 /// is -1 mA (SPICE's sign: into its + terminal), so F1 pushes -2 mA into
 /// `b` through R2 and H1 holds `b` at -1 V.
