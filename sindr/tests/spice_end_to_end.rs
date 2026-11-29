@@ -15,7 +15,7 @@ use approx::assert_relative_eq;
 use sindr::spice::{
     parse_file, parse_str, parse_str_with_options, AnalysisRequest, ParseOptions, SpiceParseError,
 };
-use sindr::{Circuit, CircuitElement};
+use sindr::{Circuit, CircuitElement, Waveform};
 
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -852,4 +852,68 @@ fn params_keyword_on_subckt_and_instance_lines() {
     let op = sindr::solve_circuit(&netlist.circuit).unwrap();
     // ngspice 47: i(v1) = -2.5e-4.
     assert_relative_eq!(op.current("v1").unwrap().abs(), 2.5e-4, max_relative = 1e-9);
+}
+
+/// ngspice reads a PULSE edge, width or period given as 0 as missing
+/// (TSTEP, TSTOP), and a SIN frequency of 0 as 1/TSTOP.
+#[test]
+fn zero_pulse_and_sin_arguments_default_as_in_ngspice() {
+    let nl = parse_str(
+        "* zeros\nV1 a 0 PULSE(0 1 1m 0 0 1m 0)\nV2 b 0 SIN(0 1 0)\nR1 a 0 1k\nR2 b 0 1k\n.tran 0.1m 5m\n.end\n",
+    )
+    .unwrap();
+    let wave = |id: &str| {
+        nl.circuit
+            .components
+            .iter()
+            .find_map(|c| match c {
+                CircuitElement::VoltageSource(v) if v.id.eq_ignore_ascii_case(id) => {
+                    v.waveform.clone()
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    // ngspice: 0.5 halfway up a TSTEP edge starting at 1 ms.
+    assert!((wave("V1").evaluate(1.05e-3) - 0.5).abs() < 1e-9);
+    match wave("V2") {
+        Waveform::Sine { frequency, .. } => assert!((frequency - 200.0).abs() < 1e-9),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Lines ngspice 47 reads, checked against its `.op`: `dc=` on a source, a
+/// `$` straight after a value, `gnd` as ground, a `.param` without braces
+/// and `^`/`**` chains, which group to the left.
+#[test]
+fn reads_what_ngspice_reads() {
+    let deck = "* checks\n\
+        V1 a 0 1\n\
+        R1 a b 1k$x\n\
+        R2 b 0 1k\n\
+        V2 c 0 dc=1\n\
+        R3 c gnd 1k\n\
+        .param p = -2^2\n\
+        .param q = 2**3**2\n\
+        V3 d 0 {p}\n\
+        R4 d 0 1\n\
+        V4 e 0 {q}\n\
+        R5 e 0 1\n\
+        B1 f 0 v=2^3^2\n\
+        R6 f 0 1\n\
+        .op\n\
+        .end\n";
+    let nl = parse_str(deck).unwrap();
+    let op = sindr::solve_circuit(&nl.circuit).unwrap();
+    for (node, want) in [
+        ("b", 0.5),
+        ("c", 1.0),
+        ("d", -4.0),
+        ("e", 64.0),
+        ("f", 64.0),
+    ] {
+        let got = op.node_voltages[node];
+        assert!((got - want).abs() < 1e-9, "v({node}) = {got}, want {want}");
+    }
+    assert!((op.branch_currents["v2"] + 1e-3).abs() < 1e-12);
 }

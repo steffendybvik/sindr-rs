@@ -114,6 +114,13 @@ pub(crate) fn parse_number(s: &str) -> Option<(f64, usize)> {
     while idx < bytes.len() && bytes[idx].is_ascii_alphabetic() {
         idx += 1;
     }
+    // ngspice stops reading a value at a `$` and drops the rest of the
+    // word: `1k$x` is 1k.
+    if bytes.get(idx) == Some(&b'$') {
+        while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+    }
 
     Some((value * mult, idx))
 }
@@ -180,6 +187,14 @@ mod tests {
     fn e_without_digits_is_not_an_exponent() {
         assert_eq!(val("2e"), 2.0);
         assert_eq!(parse_number("2e-"), Some((2.0, 2)));
+    }
+
+    /// A `$` ends the value and the rest of the word goes, as in ngspice:
+    /// `1k$x` is 1k, and the next word is left alone.
+    #[test]
+    fn dollar_ends_the_value_and_drops_the_word() {
+        assert_eq!(parse_number("1k$x 5"), Some((1000.0, 4)));
+        assert_eq!(parse_number("2$"), Some((2.0, 2)));
     }
 
     #[test]

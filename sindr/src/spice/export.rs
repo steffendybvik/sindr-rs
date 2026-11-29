@@ -90,7 +90,10 @@ pub enum ExportError {
 /// A source's waveform and its static value are written as one waveform:
 /// SPICE ignores a `DC` value during a transient, where sindr adds it.
 /// Square, triangle and PWM waves become the `PULSE` that traces the same
-/// wave; a sine's phase becomes `SIN`'s phase, in degrees.
+/// wave; a sine's phase becomes `SIN`'s phase, in degrees. SPICE reads a
+/// `PULSE` edge or width of 0 as TSTEP or TSTOP, so an ideal one is written
+/// as a trillionth of the waveform's longest time, and a sine of frequency 0
+/// as its constant value.
 ///
 /// sindr's parser reads every line written here back.
 ///
@@ -775,10 +778,28 @@ pub(crate) fn num(id: &str, field: &'static str, value: f64) -> Result<String, E
     })
 }
 
+/// The span written for a zero PULSE edge or width, which SPICE would read
+/// as TSTEP or TSTOP: a trillionth of the waveform's longest time, so it is
+/// ideal at the waveform's own scale. ngspice merges breakpoints that close.
+fn ideal_span(times: &[f64]) -> f64 {
+    let longest = times
+        .iter()
+        .copied()
+        .filter(|t| t.is_finite())
+        .fold(0.0, f64::max);
+    if longest > 0.0 {
+        longest * 1e-12
+    } else {
+        1e-12
+    }
+}
+
 /// A source's waveform card, with the source's static value `dc` folded in.
 pub(crate) fn waveform_card(id: &str, waveform: &Waveform, dc: f64) -> Result<String, ExportError> {
     let n = |field, v| num(id, field, v);
     let pulse = |v1: f64, v2: f64, td: f64, tr: f64, tf: f64, pw: f64, per: f64| {
+        let ideal = ideal_span(&[td, tr, tf, pw, per]);
+        let (tr, tf, pw) = (tr.max(ideal), tf.max(ideal), pw.max(ideal));
         Ok::<_, ExportError>(format!(
             "PULSE({} {} {} {} {} {} {})",
             n("v1", v1)?,
@@ -823,6 +844,17 @@ pub(crate) fn waveform_card(id: &str, waveform: &Waveform, dc: f64) -> Result<St
         }
     };
     match waveform {
+        // SPICE reads a zero SIN frequency as 1/TSTOP: a still sine is its
+        // constant value.
+        Waveform::Sine {
+            amplitude,
+            frequency,
+            offset,
+            phase,
+        } if *frequency == 0.0 => Ok(format!(
+            "PWL(0 {})",
+            n("value", offset + amplitude * phase.sin() + dc)?
+        )),
         Waveform::Sine {
             amplitude,
             frequency,
@@ -849,6 +881,8 @@ pub(crate) fn waveform_card(id: &str, waveform: &Waveform, dc: f64) -> Result<St
             // A single pulse that never falls is SPICE's with its width and
             // period left to default to TSTOP.
             if *pulse_width == f64::INFINITY && !(*period > 0.0 && period.is_finite()) {
+                let ideal = ideal_span(&[*delay, *rise_time, *fall_time]);
+                let (rise_time, fall_time) = (&rise_time.max(ideal), &fall_time.max(ideal));
                 return Ok(format!(
                     "PULSE({} {} {} {} {})",
                     n("v1", v1 + dc)?,
@@ -901,15 +935,8 @@ pub(crate) fn waveform_card(id: &str, waveform: &Waveform, dc: f64) -> Result<St
         } => {
             let t = period(*frequency)?;
             let mid = offset + dc;
-            pulse(
-                mid - amplitude,
-                mid + amplitude,
-                0.0,
-                t / 2.0,
-                t / 2.0,
-                0.0,
-                t,
-            )
+            let edge = (t - ideal_span(&[t])) / 2.0;
+            pulse(mid - amplitude, mid + amplitude, 0.0, edge, edge, 0.0, t)
         }
         Waveform::Pwl { points } => {
             if points.is_empty() {

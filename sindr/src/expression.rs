@@ -16,7 +16,7 @@
 //! | `time` | simulation time (s); 0 outside a transient |
 //! | `pi` | π |
 //! | `2.5`, `1e-3`, `4.7k`, `10meg`, `26m` | numbers, with SPICE's suffixes (`t g meg k m u n p f a mil`) |
-//! | `+ - * / ^` (or `**`) | arithmetic; `^` binds tightest and to the right, so `-2^2` is −4 |
+//! | `+ - * / ^` (or `**`) | arithmetic; `^` binds tightest and groups to the left (`2^3^2` is 64), so `-2^2` is −4 |
 //! | `== != < <= > >=`, `&& \|\| !` | comparisons and logic, 1 for true and 0 for false |
 //! | `c ? a : b` | `a` where `c` is non-zero, otherwise `b` |
 //!
@@ -425,10 +425,9 @@ fn write_node(
         }
         Node::Bin(op, a, b) => {
             let p = op.precedence();
-            // Left-associative, except `^`: the side that would regroup
-            // needs one level more to keep its parentheses.
+            // Left-associative: the right side needs one level more to
+            // keep its parentheses.
             let (left, right) = match op {
-                Op::Pow => (p + 1, p),
                 Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => (p + 1, p + 1),
                 _ => (p, p + 1),
             };
@@ -599,16 +598,21 @@ impl Parser<'_> {
             self.pos += 1;
             return Ok(Node::Not(Box::new(self.unary()?)));
         }
-        let base = self.primary()?;
-        if self.eat("**") || self.eat("^") {
-            // Right-associative, and above the prefix operators on its
-            // right: `2^-1` is 0.5.
+        let mut base = self.primary()?;
+        while self.eat("**") || self.eat("^") {
+            // Left-associative, as in ngspice (`2^3^2` is 64), but a prefix
+            // operator after it takes the power behind it: `2^-3^2` is 2^−9.
             self.operators += 1;
             if self.operators > MAX_OPERATORS {
                 return Err(self.error("too many operators"));
             }
-            let exponent = self.unary()?;
-            return Ok(Node::Bin(Op::Pow, Box::new(base), Box::new(exponent)));
+            self.skip_ws();
+            let exponent = if self.rest().starts_with(['-', '+', '!']) {
+                self.unary()?
+            } else {
+                self.primary()?
+            };
+            base = Node::Bin(Op::Pow, Box::new(base), Box::new(exponent));
         }
         Ok(base)
     }
@@ -1089,7 +1093,11 @@ mod tests {
     #[test]
     fn precedence_and_associativity() {
         assert_eq!(e("1+2*3").evaluate(&[]), 7.0);
-        assert_eq!(e("2^3^2").evaluate(&[]), 512.0);
+        // `^` groups left as in ngspice; a minus after it takes the power.
+        assert_eq!(e("2^3^2").evaluate(&[]), 64.0);
+        assert_eq!(e("2**3**2").evaluate(&[]), 64.0);
+        assert_eq!(e("2^-3^2").evaluate(&[]), 2f64.powi(-9));
+        assert_eq!(e("2^(3^2)").evaluate(&[]), 512.0);
         assert_eq!(e("-2^2").evaluate(&[]), -4.0);
         assert_eq!(e("2^-1").evaluate(&[]), 0.5);
         assert_eq!(e("2**3").evaluate(&[]), 8.0);
