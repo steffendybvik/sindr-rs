@@ -769,7 +769,7 @@ for (source, total) in noise.sources.iter().zip(&noise.source_totals) {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Each point has the output and input-referred densities (`output_density()`, `input_density()`, per √Hz) and each source's contribution. The totals integrate over the band as ngspice does. Noise is at 27 °C, except a thermistor's, which is at its own temperature. Sources, controlled sources, op-amps, comparators, regulators, switches, fuses, IGBTs and a diode's series resistance are noiseless.
+Each point has the output and input-referred densities (`output_density()`, `input_density()`, per √Hz) and each source's contribution. The totals integrate over the band as ngspice does. Noise is at 27 °C, except a thermistor's, which is at its own temperature. Sources, controlled sources, op-amps, comparators, regulators, switches, fuses and IGBTs are noiseless; a diode's shot and flicker noise sit behind its series resistance, which adds its own thermal noise, as in ngspice.
 
 ## Pole-zero
 

@@ -1163,6 +1163,49 @@ fn noise_rc_lowpass() {
     );
 }
 
+/// A diode with RS and CJO: its shot and flicker noise sit in the junction,
+/// behind RS, and reach the terminals through the divider RS makes with
+/// the junction (and, at high frequency, its capacitance); RS adds its own
+/// thermal noise.
+#[test]
+fn noise_diode_rs() {
+    let result = noise(&parse("noise_diode_rs"), "v1", "a", 5, (10.0, 1e9));
+    check_noise(
+        "noise_diode_rs",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
+/// Band totals with shot and 1/f noise on a decade grid: each source is
+/// integrated on its own and the powers summed, as ngspice does.
+#[test]
+fn noise_diode_total() {
+    let result = noise(&parse("noise_diode_total"), "v1", "a", 1, (1.0, 1e6));
+    let golden = Golden::load("noise_diode_total");
+    let mut check = Check::new("noise_diode_total");
+    let tol = Tol {
+        rel: 1e-5,
+        abs: 0.0,
+    };
+    check.value(
+        "onoise_total",
+        result.total_output_noise,
+        golden.column("onoise_total")[0],
+        tol,
+    );
+    check.value(
+        "inoise_total",
+        result.total_input_noise,
+        golden.column("inoise_total")[0],
+        tol,
+    );
+    check.finish();
+}
+
 /// The band totals, which ngspice integrates as a power law between points.
 ///
 /// Only `onoise_total` is compared. Referred to V1, the RC's noise is R1's

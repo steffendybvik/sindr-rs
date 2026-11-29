@@ -109,13 +109,14 @@ impl Device for Diode {
         }
     }
 
+    /// Shot and flicker noise in the junction, behind RS, and RS's thermal
+    /// noise, as ngspice.
     fn noise(&self, n: &mut NoiseSources<'_>) {
         let [a, b] = &self.nodes;
-        let i = n.current(&self.id);
-        n.shot(&self.id, "", [a, b], i);
-        if let Some(m) = self.model.filter(|m| m.kf > 0.0) {
-            n.flicker(&self.id, "", [a, b], i, m.kf, m.af);
-        }
+        let params = device_params::diode(self.model.as_ref(), self.temperature);
+        let charge = device_params::diode_charge(self.model.as_ref());
+        let flicker = self.model.filter(|m| m.kf > 0.0).map(|m| (m.kf, m.af));
+        n.junction(&self.id, [a, b], &params, charge.as_ref(), flicker);
     }
 
     fn needed_ratings(&self) -> &'static [RatingKind] {

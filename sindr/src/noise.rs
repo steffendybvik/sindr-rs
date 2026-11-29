@@ -9,6 +9,7 @@
 //! | resistor, potentiometer (each half), thermistor, photoresistor | thermal | its terminals | `4kT/R` |
 //! | diode, LED, Schottky, Zener, photodiode | shot | anode–cathode | `2q·\|I\|` |
 //! | diode with a `model` | flicker | anode–cathode | `KF·\|I\|^AF / f` |
+//! | diode or Zener with RS | thermal | in series | `4kT·RS` |
 //! | BJT | shot | collector–emitter, base–emitter | `2q·\|Ic\|`, `2q·\|Ib\|` |
 //! | BJT with a `model` | flicker | base–emitter | `KF·\|Ib\|^AF / f` |
 //! | MOSFET | channel thermal | drain–source | `(8/3)·kT·gm` |
@@ -17,15 +18,17 @@
 //!
 //! `T` is 300.15 K (27 °C), as in SPICE, except that a thermistor's thermal
 //! noise uses its own temperature. Sources, controlled sources, op-amps,
-//! regulators, switches, fuses, IGBTs and a diode's series resistance are
-//! noiseless.
+//! regulators, switches, fuses and IGBTs are noiseless. A diode's shot and
+//! flicker sources sit in its junction, behind RS, as ngspice places them:
+//! they reach the terminals as `i/(1 + RS·Y_j)`, `Y_j` the junction's
+//! `g_j + jωC_j`, and RS's own noise voltage as `e·Y_j/(1 + RS·Y_j)`.
 //!
 //! At each frequency one adjoint solve, `Aᵀ·y = e_out`, gives the transfer
 //! from a unit current at every node to the output. Each source then adds
 //! `|y_p − y_q|²·PSD` to the output's PSD. One forward solve from the input
 //! source gives the gain that refers the output noise back to the input.
-//! Integrated noise assumes each PSD follows a power law between points, as
-//! ngspice does.
+//! Integrated noise takes each source's PSD as a power law between points
+//! and sums the sources' powers, as ngspice does.
 
 use crate::element::{CurrentSource, VoltageSource};
 use nalgebra::DVector;
@@ -212,6 +215,35 @@ struct Generator {
     white: f64,
     /// `KF·|I|^AF`: divided by f.
     flicker: f64,
+    /// Set for a source inside a junction that sits behind a series
+    /// resistance, whose share at the terminals depends on frequency.
+    behind: Option<Behind>,
+}
+
+/// A junction `g_j + jωC_j` in series with `rs`, seen from its terminals.
+/// A current source across the junction reaches them as `i/(1 + rs·Y_j)`
+/// (its Norton equivalent); RS's own noise voltage `e` as
+/// `e·Y_j/(1 + rs·Y_j)`.
+#[derive(Clone, Copy)]
+struct Behind {
+    rs: f64,
+    g_j: f64,
+    c_j: f64,
+    /// RS's thermal voltage, rather than a junction current.
+    series: bool,
+}
+
+impl Behind {
+    /// The factor on the generator's PSD at `omega` (rad/s).
+    fn factor(&self, omega: f64) -> f64 {
+        let y = Complex64::new(self.g_j, omega * self.c_j);
+        let d = (1.0 + self.rs * y).norm_sqr();
+        if self.series {
+            y.norm_sqr() / d
+        } else {
+            1.0 / d
+        }
+    }
 }
 
 /// Runs a noise analysis, as SPICE's `.noise`. See the [module docs](self)
@@ -317,7 +349,10 @@ pub(crate) fn solve_noise_with(
 
         let contributions: Vec<f64> = generators
             .iter()
-            .map(|g| (at(g.p) - at(g.q)).norm_sqr() * (g.white + g.flicker / frequency))
+            .map(|g| {
+                let behind = g.behind.map_or(1.0, |b| b.factor(omega));
+                (at(g.p) - at(g.q)).norm_sqr() * (g.white + g.flicker / frequency) * behind
+            })
             .collect();
         let output_psd: f64 = contributions.iter().sum();
 
@@ -340,13 +375,33 @@ pub(crate) fn solve_noise_with(
         });
     }
 
-    let band = |psd: &dyn Fn(&NoisePoint) -> f64| integrate(&points, psd).sqrt();
-    let source_totals = (0..generators.len())
-        .map(|k| band(&|p: &NoisePoint| p.contributions[k]))
+    // Each source is integrated on its own and the powers summed, as
+    // ngspice does: a power law fits one source between two points, not
+    // their sum.
+    let power = |k: usize, input: bool| {
+        integrate(&points, &|p: &NoisePoint| {
+            let c = p.contributions[k];
+            if !input {
+                c
+            } else if p.gain > 0.0 {
+                c / (p.gain * p.gain)
+            } else {
+                f64::INFINITY
+            }
+        })
+    };
+    let source_totals: Vec<f64> = (0..generators.len())
+        .map(|k| power(k, false).sqrt())
         .collect();
+    let total = |input: bool| {
+        (0..generators.len())
+            .map(|k| power(k, input))
+            .sum::<f64>()
+            .sqrt()
+    };
     Ok(NoiseResult {
-        total_output_noise: band(&|p: &NoisePoint| p.output_psd),
-        total_input_noise: band(&|p: &NoisePoint| p.input_psd),
+        total_output_noise: total(false),
+        total_input_noise: total(true),
         source_totals,
         sources: generators.into_iter().map(|g| g.source).collect(),
         points,
@@ -434,7 +489,61 @@ impl NoiseSources<'_> {
             q: self.node_map.index(b),
             white,
             flicker,
+            behind: None,
         });
+    }
+
+    /// A junction diode's shot noise `2q|I|`, its flicker noise `KF·|I|^AF/f`
+    /// when `flicker` is `(KF, AF)`, and its series resistance's thermal
+    /// noise, each placed behind RS: the junction's sources reach the
+    /// terminals through the divider RS makes with the junction.
+    pub(crate) fn junction(
+        &mut self,
+        id: &str,
+        [a, b]: [&NodeId; 2],
+        params: &sindr_devices::diode::DiodeParams,
+        charge: Option<&sindr_devices::diode::JunctionCharge>,
+        flicker: Option<(f64, f64)>,
+    ) {
+        let i = self.current(id);
+        let first = self.out.len();
+        self.shot(id, "", [a, b], i);
+        if let Some((kf, af)) = flicker {
+            self.flicker(id, "", [a, b], i, kf, af);
+        }
+        if params.rs <= 0.0 {
+            return;
+        }
+        let v_d = self.voltage(a) - self.voltage(b);
+        let (g_j, c_j) = match charge {
+            Some(q) => sindr_devices::diode::junction_small_signal(v_d, params, q),
+            None => (sindr_devices::diode::junction_conductance(v_d, params), 0.0),
+        };
+        let behind = Behind {
+            rs: params.rs,
+            g_j,
+            c_j,
+            series: false,
+        };
+        for g in &mut self.out[first..] {
+            g.behind = Some(behind);
+        }
+        // RS's noise voltage 4kT·RS (V²/Hz); `Behind` turns it into the
+        // terminal current.
+        self.push(
+            id,
+            NoiseKind::Thermal,
+            "rs",
+            [a, b],
+            4.0 * BOLTZMANN * T_NOISE * params.rs,
+            0.0,
+        );
+        if let Some(g) = self.out.last_mut() {
+            g.behind = Some(Behind {
+                series: true,
+                ..behind
+            });
+        }
     }
 
     /// The thermal noise `4kT/R` of a resistance `r` (Ω) at `t` (K) from

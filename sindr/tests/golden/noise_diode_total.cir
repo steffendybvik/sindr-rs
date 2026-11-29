@@ -1,0 +1,6 @@
+noise: band totals of the diode with RS and flicker noise, on a coarse grid
+V1 in 0 1.5
+R1 in a 100
+D1 a 0 dmod
+.model dmod D(IS=1e-14 RS=10 CJO=200p KF=1e-12 AF=1)
+.end
