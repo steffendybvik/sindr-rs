@@ -92,6 +92,15 @@ below now fail, or give different values.
 - SPICE decks ngspice reads now parse: `dc=1`, a value ending in a `$`
   comment (`1k$x`), and `.param p = -2^2` without braces. A long `.param`
   chain (`1+1+…`) is an error instead of a stack overflow.
+- `.four` and `.meas` read a transient's t = 0 node voltages as their
+  first point, as ngspice does: `.four` over a run of exactly one period
+  failed as too short, and `find … at=0` and an integral from 0 couldn't
+  reach t = 0. `timesteps` still starts after the first step.
+- An operating point whose first Newton step overflowed a device (a
+  far-off `.nodeset`) failed with `InvalidSolution` at once; it now tries
+  gmin and source stepping first.
+- `AcResult::to_csv` writes the AC branch currents, as `re(i(<id>))` and
+  `im(i(<id>))` columns after the node voltages.
 
 ## [0.3.1]
 
