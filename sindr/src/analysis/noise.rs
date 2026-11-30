@@ -16,9 +16,14 @@
 //! | MOSFET | flicker | drain–source | `KF·\|Id\|^AF / f` |
 //! | JFET | channel thermal | drain–source | `(8/3)·kT·gm` |
 //!
-//! `T` is 300.15 K (27 °C), as in SPICE, except that a thermistor's thermal
-//! noise uses its own temperature. Sources, controlled sources, op-amps,
-//! regulators, switches, fuses and IGBTs are noiseless. A diode's shot and
+//! `T` is the part's own temperature, as in ngspice: a diode's or Zener's
+//! `temperature` (its balanced junction temperature when self-heated, the
+//! temperature its small-signal model is linearised at) for RS, a
+//! thermistor's for its resistance. Parts whose model has no temperature
+//! (resistors, potentiometers, photoresistors, MOSFETs and JFETs) are at
+//! 300.15 K (27 °C). Shot and flicker noise don't depend on `T`. Sources,
+//! controlled sources, op-amps, regulators, switches, fuses and IGBTs are
+//! noiseless. A diode's shot and
 //! flicker sources sit in its junction, behind RS, as ngspice places them:
 //! they reach the terminals as `i/(1 + RS·Y_j)`, `Y_j` the junction's
 //! `g_j + jωC_j`, and RS's own noise voltage as `e·Y_j/(1 + RS·Y_j)`.
@@ -495,11 +500,13 @@ impl NoiseSources<'_> {
     /// A junction diode's shot noise `2q|I|`, its flicker noise `KF·|I|^AF/f`
     /// when `flicker` is `(KF, AF)`, and its series resistance's thermal
     /// noise, each placed behind RS: the junction's sources reach the
-    /// terminals through the divider RS makes with the junction.
+    /// terminals through the divider RS makes with the junction. RS is at
+    /// the junction's temperature `t` (K).
     pub(crate) fn junction(
         &mut self,
         id: &str,
         [a, b]: [&NodeId; 2],
+        t: f64,
         params: &sindr_devices::diode::DiodeParams,
         charge: Option<&sindr_devices::diode::JunctionCharge>,
         flicker: Option<(f64, f64)>,
@@ -534,7 +541,7 @@ impl NoiseSources<'_> {
             NoiseKind::Thermal,
             "rs",
             [a, b],
-            4.0 * BOLTZMANN * T_NOISE * params.rs,
+            4.0 * BOLTZMANN * t * params.rs,
             0.0,
         );
         if let Some(g) = self.out.last_mut() {
