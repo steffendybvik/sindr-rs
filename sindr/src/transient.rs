@@ -957,6 +957,9 @@ pub(crate) struct Stepper {
     /// The MNA system every step stamps into, kept to reuse its memory.
     // A mutex, not a cell, so a session stays `Sync`.
     system: Mutex<Option<MnaSystem>>,
+    /// Node voltages at t = 0 when the result starts there (no `tstart`),
+    /// which the result keeps for `.four` and `.meas`.
+    initial_voltages: HashMap<String, f64>,
 }
 
 impl Stepper {
@@ -1017,6 +1020,18 @@ impl Stepper {
             }
         }
 
+        // The t = 0 point ngspice's `.four` and `.meas` see: every node,
+        // ground included, as a snapshot lists them.
+        let mut initial_voltages = HashMap::new();
+        if config.tstart == 0.0 {
+            initial_voltages.insert(circuit.ground_node.clone(), 0.0);
+            for i in 0..num_nodes {
+                if let Some(name) = node_map.node_name(i) {
+                    initial_voltages.insert(name.to_string(), solution[i]);
+                }
+            }
+        }
+
         let state = StepState {
             caps,
             inds,
@@ -1059,6 +1074,7 @@ impl Stepper {
             breakpoints: Vec::new(),
             state,
             system: Mutex::new(None),
+            initial_voltages,
         })
     }
 
@@ -1484,6 +1500,7 @@ impl Stepper {
                 time_step: self.config.tstep,
                 duration: self.config.tstop,
                 stats: self.state.stats,
+                initial_voltages: self.initial_voltages,
             }),
         })
     }
