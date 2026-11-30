@@ -831,7 +831,7 @@ pub struct TimestepSnapshot {
 
 #### CSV export
 
-`TransientData`, `AcResult`, `DcSweepResult` and `TempSweepResult` each have `to_csv()`. It writes one row per point: the scale first (`time`, `frequency`, the swept source's id, or `temperature` in K), then `v(<node>)` for each node in name order, then `i(<id>)` (each component's `current_through`) in circuit order. AC writes each node as `re(v(<node>))` and `im(v(<node>))`. Numbers read back as the same `f64`, and names with commas or quotes are quoted.
+`TransientData`, `AcResult`, `DcSweepResult` and `TempSweepResult` each have `to_csv()`. It writes one row per point: the scale first (`time`, `frequency`, the swept source's id, or `temperature` in K), then `v(<node>)` for each node in name order, then `i(<id>)` (each component's `current_through`) in circuit order. AC writes each node as `re(v(<node>))` and `im(v(<node>))`, then each branch current as `re(i(<id>))` and `im(i(<id>))`, ids in name order. Numbers read back as the same `f64`, and names with commas or quotes are quoted.
 
 ```rust,no_run
 # use sindr::*;
@@ -2641,7 +2641,8 @@ the scale (time, frequency, swept value or temperature) first, then a
 column per node voltage, `v(<node>)` with nodes in name order, then
 for real-valued results a column per component current, `i(<id>)`, in
 circuit order. AC writes each node voltage as two columns,
-`re(v(<node>))` and `im(v(<node>))`.
+`re(v(<node>))` and `im(v(<node>))`, then each branch current as
+`re(i(<id>))` and `im(i(<id>))`, with ids in name order.
 
 Numbers are written so they read back as the same `f64`. A value missing
 from a row is an empty field. Names that need it are quoted as RFC 4180
@@ -2672,8 +2673,9 @@ impl TempSweepResult {
 impl AcResult {
     /// The frequency response as CSV: `frequency` (Hz), then for each node
     /// `re(v(<node>))` and `im(v(<node>))` (V, for the source's
-    /// [`ac_magnitude`](crate::ac_analysis::AcConfig::ac_magnitude)), one
-    /// row per frequency. Magnitude and phase follow from the two parts.
+    /// [`ac_magnitude`](crate::ac_analysis::AcConfig::ac_magnitude)), then
+    /// for each [branch current](crate::ac_analysis::AcPoint::branch_currents)
+    /// `re(i(<id>))` and `im(i(<id>))` (A), one row per frequency. Magnitude and phase follow from the two parts.
     /// See [CSV export](crate#csv-export) for the layout.
     pub fn to_csv(&self) -> String { … }
 }
@@ -7535,7 +7537,8 @@ per point: the scale (time, frequency, swept value or temperature)
 first, then a column per node voltage, `v(<node>)` with nodes in name
 order, then for real-valued results a column per component current,
 `i(<id>)`, in circuit order. AC writes each node voltage as two columns,
-`re(v(<node>))` and `im(v(<node>))`.
+`re(v(<node>))` and `im(v(<node>))`, then each branch current as
+`re(i(<id>))` and `im(i(<id>))`, with ids in name order.
 
 Numbers are written so they read back as the same `f64`. A value missing
 from a row is an empty field. Names that need it are quoted as RFC 4180
