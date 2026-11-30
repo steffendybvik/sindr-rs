@@ -272,7 +272,8 @@
 //! first, then a column per node voltage, `v(<node>)` with nodes in name
 //! order, then for real-valued results a column per component current,
 //! `i(<id>)`, in circuit order. AC writes each node voltage as two columns,
-//! `re(v(<node>))` and `im(v(<node>))`.
+//! `re(v(<node>))` and `im(v(<node>))`, then each branch current as
+//! `re(i(<id>))` and `im(i(<id>))`, with ids in name order.
 //!
 //! Numbers are written so they read back as the same `f64`. A value missing
 //! from a row is an empty field. Names that need it are quoted as RFC 4180
