@@ -12411,6 +12411,12 @@ impl VariationResult {
     /// unknown name.
     pub fn yield_within(&self, name: &str, min: f64, max: f64) -> Option<f64> { … }
 
+    /// The 95 % confidence interval `(low, high)` of
+    /// [`yield_within`](Self::yield_within), a Wilson score interval: 99
+    /// passes of 100 runs give (0.946, 0.998), 99 000 of 100 000 give
+    /// (0.9894, 0.9906). `None` for an unknown name.
+    pub fn yield_interval(&self, name: &str, min: f64, max: f64) -> Option<(f64, f64)> { … }
+
     /// Each of `specs` judged on every run, by the measurement of the same
     /// name: how many runs pass, fail or couldn't be measured, the yield,
     /// and the run that came nearest a limit or went furthest past one.
@@ -12447,6 +12453,13 @@ pub struct SpecSpread {
     /// The run nearest a limit, or furthest past one. `None` when no run
     /// was measured.
     pub worst: Option<WorstRun>,
+}
+
+impl SpecSpread {
+    /// The 95 % confidence interval `(low, high)` of
+    /// [`yield_fraction`](Self::yield_fraction), a Wilson score interval:
+    /// how far the true yield may sit from it with this many runs.
+    pub fn yield_interval(&self) -> (f64, f64) { … }
 }
 
 /// Which runs a [`ratings_over`] analysis makes.
