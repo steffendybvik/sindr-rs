@@ -917,3 +917,22 @@ fn reads_what_ngspice_reads() {
     }
     assert!((op.branch_currents["v2"] + 1e-3).abs() < 1e-12);
 }
+
+/// A seed that overflows a device on the first Newton step still reaches
+/// the convergence aids: ngspice gives v(d) = 3.921569 here.
+#[test]
+fn overflowing_nodeset_falls_back_to_the_convergence_aids() {
+    let src = "* nmos stage\n\
+               VDD vdd 0 5\n\
+               VG g 0 2\n\
+               RD vdd d 10k\n\
+               M1 d g 0 0 nm\n\
+               .model nm nmos vto=1 kp=2e-4 lambda=0.02\n\
+               .end\n";
+    let nl = parse_str(src).expect("parse");
+    let seed = HashMap::from([("d".to_string(), -30.0)]);
+    let result = sindr::Solver::new(sindr::SolverOptions::default().with_nodeset(seed))
+        .circuit(&nl.circuit)
+        .expect("solve");
+    assert_relative_eq!(result.node_voltages["d"], 3.921569, epsilon = 1e-5);
+}

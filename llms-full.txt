@@ -5020,7 +5020,9 @@ pub enum SimError {
     SingularMatrix,
 
     /// The solver produced NaN or infinity, usually due to component values
-    /// spanning an extreme dynamic range.
+    /// spanning an extreme dynamic range. An operating point tries gmin and
+    /// source stepping first, since a start guess (a far-off nodeset) can
+    /// overflow a device where the answer doesn't.
     #[error(
         "Solver produced invalid values (NaN or Infinity). This usually means component \
          values span an extreme range. Try checking for very small or very large values."
