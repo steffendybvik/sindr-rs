@@ -9,6 +9,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.2]
 
+Correctness fixes from a math and physics pass checked against ngspice:
+transient step control, diode noise, BJT and varactor models, B-source
+slopes, measurements and the SPICE front end. Code written for 0.3.1
+still compiles: the additions are to non-exhaustive types. Some results
+change at run time, though: the circuits, decks and calls under Changed
+below now fail, or give different values.
+
+### Added
+
+- `View::PhaseRadians` and `Signal::phase_radians`: a phase in radians,
+  which a deck's `vp()` reads.
+- `sindr_devices::varactor::junction_charge`, the integral of the
+  junction capacitance, and `sindr_devices::diode::junction_conductance`,
+  the junction's conductance behind RS.
+- `measure` reads branch currents on AC results (`Signal::i`), through
+  `AcPoint::branch_current`. Inductors have no AC branch current.
+
+### Changed
+
+- `^` groups to the left in `.param`, `{…}` values and B sources, as in
+  ngspice: `2^3^2` is 64, not 512. A minus right after `^` still takes
+  the power behind it in a B source (`2^-3^2` is 2^−9); in `.param` it
+  is (2^−3)^2, as in ngspice.
+- `gnd` is ground, the same net as `0`, on element lines, subcircuit
+  pins and in B expressions, as in ngspice. A deck that used `gnd` as an
+  ordinary net now connects it to ground.
+- `u(0)` is ½ in a B source, as in ngspice (it was 0), and `a` is the
+  atto suffix (`1a` is 1e-18).
+- A deck's `.meas` `vp()` is in radians, as in ngspice; it was degrees.
+  `Signal::phase` stays in degrees, and displays as `vp(out)°`.
+- `Measure::rise_time` and `fall_time` of a step response (one that ends
+  past its start by at least half its swing) run 10–90 % of its initial
+  to final value, so an overshoot no longer stretches them. Pulses and
+  periodic signals keep the min-to-max swing.
+- A diode's or zener's shot and flicker noise sit behind its RS, which
+  adds its own thermal noise, as in ngspice. Integrated noise totals sum
+  each source's integrated power instead of fitting the summed PSD, so
+  they change slightly on coarse grids.
+- A varactor integrates its charge and counts as nonlinear, so its
+  transient runs per-step Newton with the gmin shunt: one charged
+  through 1 kΩ settles at the 1 kΩ / 1 TΩ divider, as in ngspice.
+- `validate_circuit`, and so every analysis, refuses a MOSFET with
+  `gamma` < 0, or `phi` ≤ 0 with `gamma` > 0; a JFET with `idss` < 0 or a
+  zero or non-finite `vp`; and a varactor with `phi` ≤ 0 or a negative
+  `cj0` or `m`. The first two failed as `InvalidSolution` before; the
+  varactor gave a wrong capacitance.
+- A transient checks every step's error, the first steps of a run and
+  those after a breakpoint, `set_source` or `set_param` included, so
+  steps there are shorter where the error demands it. Gear-2's error
+  estimate follows the step ratio.
+- SPICE import reads PULSE `tr`, `tf`, `pw` and `per` given as 0 as
+  missing (TSTEP or TSTOP), and a SIN frequency of 0 as 1/TSTOP, as
+  ngspice does. Export writes an ideal PULSE edge or width as a
+  trillionth of the waveform's longest time, and a sine of frequency 0
+  as its constant value.
+- SPICE import refuses, in strict mode, a `.control` with no `.endc`
+  and a D line giving its area both positionally and as `area=`;
+  lenient mode warns. Export refuses a node name starting with `$`.
+
+### Fixed
+
+- The first steps of a transient, and those after a restart, went
+  unchecked: an RC 10 µs after a pulse edge read 0.909 V where the exact
+  value is 0.99996 V.
+- A PULSE whose period ends at TSTOP dropped back to v1 at the last
+  point; it holds v2 there, as in ngspice.
+- A BJT junction with NF or NR above 1 went linear at 1.03 V instead of
+  40·N·Vt, so its current was far too low (2.97e-5 A instead of
+  8.20e-4 A at NF = 2, Vbe = 1.3 V). A BJT's reported Ic, Ie, power and
+  rating checks include the Early effect, which they left out.
+- A varactor didn't conserve charge over a swing.
+- A diode with RS gave the wrong noise (5.954e-10 V/√Hz where ngspice
+  gives 4.186e-10 in one case).
+- One B-source term with an infinite slope (`sqrt` at 0) zeroed the
+  slope in every other variable, so `.tf`, AC and noise read a gain of
+  0 through it.
+- A loop gain sweep starting past −180°, or with a negative real T at
+  its first point, gave a phase margin of the wrong sign.
+- The refusal of a CCCS or CCVS sensing an inductor says to sense a 0 V
+  source in series with it.
+- SPICE decks ngspice reads now parse: `dc=1`, a value ending in a `$`
+  comment (`1k$x`), and `.param p = -2^2` without braces. A long `.param`
+  chain (`1+1+…`) is an error instead of a stack overflow.
+
 ## [0.3.1]
 
 Correctness fixes across the solver, the FET models and the SPICE front
