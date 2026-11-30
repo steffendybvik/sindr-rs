@@ -302,10 +302,19 @@ impl Measurable for SimulationResult {
         let Some(transient) = &self.transient else {
             return Ok(vec![(0.0, op_value(self, signal)?)]);
         };
-        transient
-            .timesteps
-            .iter()
-            .map(|step| {
+        // The run's t = 0 state leads, as in ngspice, for a node voltage.
+        // shortcut: no t = 0 point for currents, which the result doesn't
+        // keep; add one if a deck's `.meas` or `.four` on a current needs it.
+        let start = match &signal.quantity {
+            Quantity::Voltage { node, reference } if !transient.initial_voltages.is_empty() => {
+                let v = voltage_of(&transient.initial_voltages, node, reference.as_deref())?;
+                Some(Ok((0.0, real_view(signal, v)?)))
+            }
+            _ => None,
+        };
+        start
+            .into_iter()
+            .chain(transient.timesteps.iter().map(|step| {
                 let y = match &signal.quantity {
                     Quantity::Voltage { node, reference } => {
                         voltage_of(&step.node_voltages, node, reference.as_deref())?
@@ -315,7 +324,7 @@ impl Measurable for SimulationResult {
                     }
                 };
                 Ok((step.time, real_view(signal, y)?))
-            })
+            }))
             .collect()
     }
 }

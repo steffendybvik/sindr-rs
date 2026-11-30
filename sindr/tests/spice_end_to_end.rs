@@ -917,3 +917,45 @@ fn reads_what_ngspice_reads() {
     }
     assert!((op.branch_currents["v2"] + 1e-3).abs() < 1e-12);
 }
+
+/// `.four` and `.meas` see the run's t = 0 state, as in ngspice: a run of
+/// exactly one period has a spectrum, and `find … at=0` and an integral
+/// from 0 read the operating point. The result's timesteps still start
+/// after the first step.
+#[test]
+fn four_and_meas_read_the_t0_point() {
+    use sindr::fourier::Fourier;
+    use sindr::measure::{Measure, Measurement, Signal, Stat};
+    let src = "* one period\n\
+               V1 in 0 SIN(1 1 1k)\n\
+               R1 in out 1k\n\
+               C1 out 0 1u\n\
+               .tran 10u 1m\n\
+               .end\n";
+    let nl = parse_str(src).expect("parse");
+    let config = nl.analyses[0].transient_config().expect(".tran config");
+    let result = sindr::solve_transient(&nl.circuit, &config).expect("solve");
+    assert!(result.transient.as_ref().unwrap().timesteps[0].time > 0.0);
+
+    let four = Fourier::new(1e3)
+        .on(&result, &Signal::v("in"))
+        .expect("one period is enough");
+    assert!((four.dc - 1.0).abs() < 1e-3, "dc {}", four.dc);
+    let fundamental = four.harmonic(1).unwrap().magnitude;
+    assert!(
+        (fundamental - 1.0).abs() < 1e-2,
+        "fundamental {fundamental}"
+    );
+
+    // The operating point: C1 charged to SIN's offset.
+    let at0 = Measurement::new("at0", Measure::find(Signal::v("out"), 0.0))
+        .on(&result)
+        .unwrap();
+    assert!((at0 - 1.0).abs() < 1e-9, "{at0}");
+    // 1 + sin over one period integrates to 1 ms·1 V.
+    let integral = Measurement::new("integ", Measure::stat(Signal::v("in"), Stat::Integral))
+        .window(0.0, 1e-3)
+        .on(&result)
+        .unwrap();
+    assert!((integral - 1e-3).abs() < 1e-6, "{integral}");
+}
