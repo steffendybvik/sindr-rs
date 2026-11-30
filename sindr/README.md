@@ -1108,6 +1108,7 @@ One small program per capability in [`examples/`](./examples), run with `cargo r
 | `import_netlist` | Importing a schematic netlist with a test bench |
 | `parse_netlist` | SPICE input |
 | `fourier` | Harmonics, THD and an FFT of a clipped sine (`.four`) |
+| `firmware_loop` | A `TransientSession`: a firmware PI loop regulating a buck converter, and an over-voltage trip |
 | `vs_ngspice` | Timing against ngspice on the same decks (needs `ngspice` on the PATH) |
 | `list_examples`, `run_example` | The built-in named circuits |
 

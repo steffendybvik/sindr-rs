@@ -24,6 +24,10 @@
 //! histories), so a call costs only the steps it takes. Nothing needs
 //! threads: in a browser, run it where the rest of the simulation runs.
 //!
+//! The `firmware_loop` example in `sindr/examples/` regulates a buck
+//! converter from a firmware control loop and stops on an over-voltage
+//! trip.
+//!
 //! ```
 //! use sindr::{Circuit, CircuitElement, Edge, Event, TransientConfig, TransientSession};
 //! use sindr::element::{Capacitor, Resistor, VoltageSource};
