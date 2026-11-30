@@ -61,6 +61,10 @@ pub fn solve_nonlinear(
     opts: &SolverOptions,
 ) -> Result<SimulationResult, SimError> {
     let initial_voltages = (!opts.nodeset.is_empty()).then_some(&opts.nodeset);
+    // A singular matrix is topology no aid can fix. A non-finite solution
+    // can be a start guess that overflowed a device (a far-off nodeset), which
+    // gmin or source stepping, starting elsewhere, gets past.
+    let aid_may_help = |e: &SimError| e.is_retryable() || matches!(e, SimError::InvalidSolution);
     // First attempt: plain Newton–Raphson with the default GMIN floor.
     match nr_inner(
         circuit,
@@ -73,9 +77,7 @@ pub fn solve_nonlinear(
         opts,
     ) {
         Ok((result, _)) => Ok(result),
-        // SingularMatrix and InvalidSolution are topology / numerical errors
-        // that no convergence aid can fix: propagate them at once.
-        Err(e) if !e.is_retryable() => Err(e),
+        Err(e) if !aid_may_help(&e) => Err(e),
         Err(first) => {
             // An expression that overflowed on the way is the better report
             // when every aid fails: it names the source and what it read.
@@ -101,7 +103,7 @@ pub fn solve_nonlinear(
                         result.convergence_aid = Some(ConvergenceAid::GminStepping);
                         return Ok(result);
                     }
-                    Err(e) if !e.is_retryable() => return Err(e),
+                    Err(e) if !aid_may_help(&e) => return Err(e),
                     Err(e) => record(e),
                 }
             }
@@ -112,7 +114,7 @@ pub fn solve_nonlinear(
                         result.convergence_aid = Some(ConvergenceAid::SourceStepping);
                         return Ok(result);
                     }
-                    Err(e) if !e.is_retryable() => return Err(e),
+                    Err(e) if !aid_may_help(&e) => return Err(e),
                     Err(e) => record(e),
                 }
             }

@@ -5,7 +5,8 @@
 //! column per node voltage, `v(<node>)` with nodes in name order, then
 //! for real-valued results a column per component current, `i(<id>)`, in
 //! circuit order. AC writes each node voltage as two columns,
-//! `re(v(<node>))` and `im(v(<node>))`.
+//! `re(v(<node>))` and `im(v(<node>))`, then each branch current as
+//! `re(i(<id>))` and `im(i(<id>))`, with ids in name order.
 //!
 //! Numbers are written so they read back as the same `f64`. A value missing
 //! from a row is an empty field. Names that need it are quoted as RFC 4180
@@ -73,8 +74,9 @@ impl TempSweepResult {
 impl AcResult {
     /// The frequency response as CSV: `frequency` (Hz), then for each node
     /// `re(v(<node>))` and `im(v(<node>))` (V, for the source's
-    /// [`ac_magnitude`](crate::ac_analysis::AcConfig::ac_magnitude)), one
-    /// row per frequency. Magnitude and phase follow from the two parts.
+    /// [`ac_magnitude`](crate::ac_analysis::AcConfig::ac_magnitude)), then
+    /// for each [branch current](crate::ac_analysis::AcPoint::branch_currents)
+    /// `re(i(<id>))` and `im(i(<id>))` (A), one row per frequency. Magnitude and phase follow from the two parts.
     /// See [CSV export](crate#csv-export) for the layout.
     pub fn to_csv(&self) -> String {
         let nodes: BTreeSet<&str> = self
@@ -82,17 +84,29 @@ impl AcResult {
             .iter()
             .flat_map(|p| p.node_voltages.keys().map(String::as_str))
             .collect();
+        let ids: BTreeSet<&str> = self
+            .points
+            .iter()
+            .flat_map(|p| p.branch_currents.keys().map(String::as_str))
+            .collect();
         let mut header = vec!["frequency".to_string()];
         for node in &nodes {
             header.push(format!("re(v({node}))"));
             header.push(format!("im(v({node}))"));
         }
+        for id in &ids {
+            header.push(format!("re(i({id}))"));
+            header.push(format!("im(i({id}))"));
+        }
         let rows = self.points.iter().map(|p| {
             let mut row = vec![Some(p.frequency)];
-            for node in &nodes {
-                let v = p.node_voltages.get(*node);
-                row.push(v.map(|v| v.re));
-                row.push(v.map(|v| v.im));
+            let phasors = nodes
+                .iter()
+                .map(|n| p.node_voltages.get(*n))
+                .chain(ids.iter().map(|id| p.branch_currents.get(*id)));
+            for z in phasors {
+                row.push(z.map(|z| z.re));
+                row.push(z.map(|z| z.im));
             }
             row
         });

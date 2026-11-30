@@ -123,6 +123,15 @@ fn ac_round_trips() {
         assert_eq!(re[k], p.node_voltages["out,1"].re);
         assert_eq!(im[k], p.node_voltages["out,1"].im);
     }
+    // The source's branch current, after the nodes.
+    let re: Vec<f64> = column(&header, &rows, "re(i(V1))").collect();
+    let im: Vec<f64> = column(&header, &rows, "im(i(V1))").collect();
+    for (k, p) in ac.points.iter().enumerate() {
+        assert_eq!(re[k], p.branch_currents["V1"].re);
+        assert_eq!(im[k], p.branch_currents["V1"].im);
+    }
+    let last_node = header.iter().rposition(|h| h.contains("(v(")).unwrap();
+    assert!(header.iter().position(|h| h == "re(i(V1))").unwrap() > last_node);
 }
 
 /// A diode behind 1 kΩ, swept by its source and by temperature.
