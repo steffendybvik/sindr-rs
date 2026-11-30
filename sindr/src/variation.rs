@@ -137,7 +137,10 @@ pub enum Distribution {
     Uniform,
     /// Normal about the nominal, with the band `relative` at `sigmas`
     /// standard deviations: a 1 % part at 3σ has σ = 0.33 %. Unclipped, so
-    /// a draw falls outside the band about 0.27 % of the time at 3σ.
+    /// a draw falls outside the band about 0.27 % of the time at 3σ. A draw
+    /// that would take the value to zero or past it (a deviation of −100 %
+    /// or less, possible for a wide band at few sigmas) is redrawn; every
+    /// other draw stands.
     Gaussian {
         /// Standard deviations the band spans, above 0.
         sigmas: f64,
@@ -568,7 +571,13 @@ fn monte_carlo_plan(config: &MonteCarloConfig) -> Result<Vec<Vec<f64>>, SimError
                 .iter()
                 .map(|t| match t.distribution {
                     Distribution::Uniform => t.relative * (2.0 * rng.unit() - 1.0),
-                    Distribution::Gaussian { sigmas } => t.relative / sigmas * rng.normal(),
+                    // A draw at or past −100 % would zero or flip the part, failing the
+                    // run for the draw's sake, not the circuit's. Bounded for a tiny
+                    // `sigmas`, where half the draws land there; then the nominal.
+                    Distribution::Gaussian { sigmas } => (0..64)
+                        .map(|_| t.relative / sigmas * rng.normal())
+                        .find(|&d| d > -1.0)
+                        .unwrap_or(0.0),
                 })
                 .collect()
         })
@@ -992,6 +1001,51 @@ mod tests {
         let all = run_all(1001, run);
         let serial: Vec<_> = (0..1001).map(run).collect();
         assert_eq!(all, serial);
+    }
+
+    fn gaussian_plan(relative: f64, sigmas: f64, runs: usize) -> Vec<f64> {
+        let t = Tolerance::new("r1", Parameter::Resistance, relative)
+            .with_distribution(Distribution::Gaussian { sigmas });
+        let config = MonteCarloConfig::new(vec![t], runs).with_seed(3);
+        let plan = monte_carlo_plan(&config).unwrap();
+        plan.into_iter().map(|run| run[0]).collect()
+    }
+
+    /// The draw before redrawing existed.
+    fn unbounded_draw(relative: f64, sigmas: f64, run: usize) -> f64 {
+        relative / sigmas * SplitMix64::for_run(3, run as u64).normal()
+    }
+
+    #[test]
+    fn gaussian_redraws_only_non_positive_values() {
+        // ±50 % at 1σ: about 2.3 % of plain draws reach −100 %.
+        let plan = gaussian_plan(0.5, 1.0, 5000);
+        assert!(plan.iter().all(|&d| d > -1.0));
+        let mut redrawn = 0;
+        for (k, &d) in plan.iter().enumerate() {
+            let before = unbounded_draw(0.5, 1.0, k);
+            if before > -1.0 {
+                assert_eq!(d, before);
+            } else {
+                redrawn += 1;
+            }
+        }
+        assert!(redrawn > 50, "{redrawn}");
+    }
+
+    #[test]
+    fn gaussian_at_3_sigma_draws_as_before() {
+        let plan = gaussian_plan(0.05, 3.0, 5000);
+        for (k, &d) in plan.iter().enumerate() {
+            assert_eq!(d, unbounded_draw(0.05, 3.0, k));
+        }
+    }
+
+    #[test]
+    fn gaussian_redraw_gives_up_at_the_nominal() {
+        // σ of 0.9·10³⁰⁰: half the draws land past −100 %.
+        let plan = gaussian_plan(0.9, 1e-300, 2000);
+        assert!(plan.iter().all(|&d| d > -1.0));
     }
 
     #[test]

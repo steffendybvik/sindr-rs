@@ -12285,7 +12285,10 @@ pub enum Distribution {
     Uniform,
     /// Normal about the nominal, with the band `relative` at `sigmas`
     /// standard deviations: a 1 % part at 3σ has σ = 0.33 %. Unclipped, so
-    /// a draw falls outside the band about 0.27 % of the time at 3σ.
+    /// a draw falls outside the band about 0.27 % of the time at 3σ. A draw
+    /// that would take the value to zero or past it (a deviation of −100 %
+    /// or less, possible for a wide band at few sigmas) is redrawn; every
+    /// other draw stands.
     Gaussian {
         /// Standard deviations the band spans, above 0.
         sigmas: f64,
