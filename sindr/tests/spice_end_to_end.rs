@@ -935,6 +935,7 @@ fn overflowing_nodeset_falls_back_to_the_convergence_aids() {
         .circuit(&nl.circuit)
         .expect("solve");
     assert_relative_eq!(result.node_voltages["d"], 3.921569, epsilon = 1e-5);
+}
 
 /// `.four` and `.meas` see the run's t = 0 state, as in ngspice: a run of
 /// exactly one period has a spectrum, and `find … at=0` and an integral
