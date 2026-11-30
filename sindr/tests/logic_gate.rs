@@ -382,3 +382,61 @@ fn a_sharp_edge_is_delayed_by_tpd() {
         assert!((delay / tpd - 1.0).abs() < 0.05, "{rise:e} {fall:e}");
     }
 }
+
+/// A pin model's `c_comp` sits on the gate's output, in the solve and in
+/// the exported deck: an inverter's output then charges through `r_high`
+/// (τ = r_high·c_comp), lagging its input's edge and settling at VDD.
+#[test]
+fn c_comp_loads_the_output() {
+    let model = PinModel {
+        c_comp: 100e-12,
+        ..PinModel::cmos(VDD)
+    };
+    let tau = model.r_high * model.c_comp;
+    let circuit = powered(vec![
+        vsource("VIN", "a", VDD, None),
+        LogicGate::new(
+            "U1",
+            GateKind::Not,
+            ["a".into()],
+            ["y".into(), "vdd".into(), "0".into()],
+        )
+        .with_model(model)
+        .into(),
+    ]);
+    #[cfg(feature = "spice")]
+    {
+        let deck = sindr::spice::to_netlist(&circuit, "c_comp").unwrap();
+        assert!(
+            deck.lines()
+                .any(|l| l.starts_with("CU1") && l.ends_with(" y 0 1e-10")),
+            "no c_comp capacitor in\n{deck}"
+        );
+    }
+    // Held low, then the input falls: the output charges through r_high.
+    let mut circuit = circuit;
+    let CircuitElement::VoltageSource(vin) = &mut circuit.components[1] else {
+        unreachable!()
+    };
+    // A waveform adds to the DC value, so the DC value goes to 0.
+    vin.voltage = 0.0;
+    vin.waveform = Some(Waveform::Pwl {
+        points: vec![(0.0, VDD), (1e-9, VDD), (1.001e-9, 0.0)],
+    });
+    let tran = solve_transient(&circuit, &TransientConfig::new(40.0 * tau, tau / 20.0))
+        .unwrap()
+        .transient
+        .unwrap();
+    let last = tran.timesteps.last().unwrap().node_voltages["y"];
+    assert!((last - VDD).abs() < 1e-2, "{last}");
+    let early = tran
+        .timesteps
+        .iter()
+        .find(|s| s.time > 1.5e-9)
+        .map(|s| s.node_voltages["y"])
+        .unwrap();
+    assert!(
+        early < 0.9 * VDD,
+        "the output doesn't lag its edge: {early}"
+    );
+}

@@ -208,3 +208,27 @@ fn variants_round_trip_through_json() {
     let plain = serde_json::to_string(&Block::default()).unwrap();
     assert!(!plain.contains("variant"), "{plain}");
 }
+
+/// Two parts with one id in the picked variant are refused, naming the
+/// variant and its block; the instance picks it with `with_variant`.
+#[test]
+fn a_duplicate_id_in_a_variant_names_the_variant() {
+    let mut c = Circuit::new("0", vec![r("Rload", "vout", "0", 10e3)]);
+    let mut block = supply();
+    block
+        .variants
+        .get_mut("detailed")
+        .unwrap()
+        .components
+        .push(r("R1", "out", "0", 1e3));
+    c.blocks.insert("supply".into(), block);
+    c.instances
+        .push(Instance::new("X1", "supply", ["vout"]).with_variant("detailed"));
+    assert_eq!(
+        c.flatten().unwrap_err(),
+        DesignError::DuplicateId {
+            id: "R1".into(),
+            scope: "variant `detailed` of block `supply`".into(),
+        }
+    );
+}
