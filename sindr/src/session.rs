@@ -6,13 +6,15 @@
 //! call. A [`TransientSession`] holds the same run open, for a circuit
 //! paired with something outside it: firmware on an emulated
 //! microcontroller driving a pin, a user dragging a potentiometer, a sensor
-//! whose surroundings change. It follows FMI 3.0 co-simulation: the caller
-//! advances the circuit to a time ([`advance_to`](TransientSession::advance_to),
-//! FMI's `doStep`), changes inputs at the time reached
+//! whose surroundings change. Its stepping is modelled on FMI 3.0
+//! co-simulation, though sindr implements none of the FMI interface (no
+//! FMU, no `modelDescription.xml`): the caller advances the circuit to a
+//! time ([`advance_to`](TransientSession::advance_to), like FMI's
+//! `doStep`), changes inputs at the time reached
 //! ([`set_source`](TransientSession::set_source),
 //! [`set_param`](TransientSession::set_param)), and can ask to be stopped
-//! early at an event ([`run_until`](TransientSession::run_until)), as FMI's
-//! early return.
+//! early at an event ([`run_until`](TransientSession::run_until)), like
+//! FMI's early return.
 //!
 //! A change takes effect at the time the session has reached: the step
 //! that got there saw the old value, the next one sees the new. The

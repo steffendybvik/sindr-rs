@@ -644,7 +644,7 @@ let result = solve_transient_with_progress(&circuit, &TransientConfig::new(1.0, 
 
 ### Transient sessions
 
-`solve_transient` runs to `tstop` in one call. A `TransientSession` holds the run open, for a circuit paired with something outside it: firmware on an emulated microcontroller, a user turning a knob, a sensor whose surroundings change. It follows FMI 3.0 co-simulation: `advance_to(t)` integrates to `t` (FMI's `doStep`), `set_source(id, value)` and `set_param(id, Param::…)` change an input at the time reached, and `run_until(t_max, &[Event])` stops early at the first event, located to its tolerance.
+`solve_transient` runs to `tstop` in one call. A `TransientSession` holds the run open, for a circuit paired with something outside it: firmware on an emulated microcontroller, a user turning a knob, a sensor whose surroundings change. Its stepping is modelled on FMI 3.0 co-simulation, though it isn't an FMI implementation (no FMU, no `modelDescription.xml`): `advance_to(t)` integrates to `t` (like FMI's `doStep`), `set_source(id, value)` and `set_param(id, Param::…)` change an input at the time reached, and `run_until(t_max, &[Event])` stops early at the first event, located to its tolerance.
 
 ```rust,no_run
 # use sindr::*;
