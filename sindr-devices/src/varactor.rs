@@ -2,8 +2,8 @@
 //!
 //! A varactor is a reverse-biased diode whose junction capacitance varies with
 //! applied voltage. In DC analysis it is an open circuit. In transient analysis
-//! the capacitance is evaluated at the previous timestep voltage (freeze-and-stamp).
-//! In AC analysis it is the capacitance at the DC bias point.
+//! its charge [`junction_charge`] is integrated, so charge is conserved. In AC
+//! analysis it is the capacitance at the DC bias point.
 
 /// Varactor diode parameters.
 ///
@@ -45,6 +45,33 @@ pub fn junction_capacitance(v: f64, params: &VaractorParams) -> f64 {
     params.cj0 / denom.max(1e-6) // prevent division by near-zero
 }
 
+/// Stored charge (C) and capacitance (F) at `v` = anode − cathode (V): the
+/// integral of [`junction_capacitance`] from 0, so `dq/dv` is exactly that
+/// capacitance, clamp included. A transient integrates this charge, which
+/// conserves it over any swing.
+///
+/// `q = C_j0·φ/(1 − m)·(1 − (1 − v/φ)^(1−m))` up to 0.9·φ (with
+/// `−C_j0·φ·ln(1 − v/φ)` at m = 1), and linear in `v` at the clamped
+/// capacitance past it.
+pub fn junction_charge(v: f64, params: &VaractorParams) -> (f64, f64) {
+    let VaractorParams { cj0, phi, m } = *params;
+    let q_at = |v: f64| {
+        let x = 1.0 - v / phi;
+        if (m - 1.0).abs() < 1e-12 {
+            -cj0 * phi * x.ln()
+        } else {
+            cj0 * phi / (1.0 - m) * (1.0 - x.powf(1.0 - m))
+        }
+    };
+    let v_max = 0.9 * phi;
+    let c = junction_capacitance(v, params);
+    if v <= v_max {
+        (q_at(v), c)
+    } else {
+        (q_at(v_max) + c * (v - v_max), c)
+    }
+}
+
 /// Compute the transient companion model for the varactor at `v_prev`
 /// (V, anode − cathode) over a step of `dt` seconds.
 ///
@@ -71,6 +98,24 @@ pub fn varactor_companion(v_prev: f64, dt: f64, params: &VaractorParams) -> (f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The charge's slope is the capacitance, across the clamp and for m = 1.
+    #[test]
+    fn charge_slope_is_the_capacitance() {
+        for m in [0.33, 0.5, 1.0] {
+            let p = VaractorParams {
+                m,
+                ..Default::default()
+            };
+            for v in [-20.0, -1.0, 0.0, 0.3, 0.62, 0.629, 0.631, 0.65, 2.0] {
+                let h = 1e-6;
+                let fd = (junction_charge(v + h, &p).0 - junction_charge(v - h, &p).0) / (2.0 * h);
+                let c = junction_charge(v, &p).1;
+                assert!((fd - c).abs() < 1e-6 * c, "m {m} v {v}: {fd} vs {c}");
+            }
+            assert_eq!(junction_charge(0.0, &p).0, 0.0);
+        }
+    }
 
     #[test]
     fn varactor_dc_is_open_circuit() {

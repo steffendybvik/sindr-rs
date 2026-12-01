@@ -208,6 +208,13 @@ pub struct TransientData {
     pub time_step: f64,
     /// Total simulated duration (s).
     pub duration: f64,
+    /// Node voltages (V) at t = 0, the state the run started from, when
+    /// the result starts there (no `tstart`). Not a timestep: the first
+    /// snapshot is after the first step. `.four` and `.meas` read it as
+    /// their first point, as ngspice's.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    pub(crate) initial_voltages: HashMap<String, f64>,
     /// How the stepper got there.
     #[cfg_attr(feature = "serde", serde(default))]
     pub stats: TransientStats,
@@ -772,6 +779,7 @@ mod tests {
                 time_step: 0.001,
                 duration: 0.002,
                 stats: Default::default(),
+                initial_voltages: HashMap::new(),
             }),
         };
         let json = serde_json::to_string(&result).unwrap();

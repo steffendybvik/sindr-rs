@@ -272,7 +272,7 @@ CircuitElement::Varactor(Varactor {
 })
 ```
 
-Varactors are purely reactive — treated as open circuit in DC, as their junction capacitance at the bias point in AC, and stamped as a voltage-dependent capacitor `C_j(V) = cj0 / (1 - V/phi)^m` each transient timestep. Always triggers transient analysis.
+Varactors are purely reactive — treated as open circuit in DC, as their junction capacitance at the bias point in AC, and in transient as the charge `Q(V)`, the integral of `C_j(V) = cj0 / (1 - V/phi)^m`, solved by Newton-Raphson each step so charge is conserved over any swing. Always triggers transient analysis. `phi` must be positive.
 
 ### Transistors
 
@@ -405,7 +405,7 @@ CircuitElement::Behavioural(Behavioural { id, nodes: [n+, n-], output: Behaviour
 
 A behavioural source's `expr` is `Expression::parse("v(a)*v(b)")?` and the like: `v(n)`, `v(n,m)`, `i(source)` (the branch current of a voltage source, VCVS, CCVS, op-amp, regulator or behavioural voltage source), `time`, arithmetic, comparisons, `c ? a : b` and ngspice's functions (`exp`, `tanh`, `limit`, `min`, `u`, …). `BehaviouralOutput::Voltage` holds `V(n+) − V(n-)` at the expression; `Current` drives it from `n+` to `n-`. Newton gets the exact Jacobian by automatic differentiation; AC linearises at the bias point. In JSON the expression is its text: `{"type": "behavioural", "output": "voltage", "expr": "v(a)*v(b)", …}`.
 
-`control_source` is the `id` of the voltage source whose branch current is sensed, positive from its `+` terminal through it to `-`, as in SPICE. It must name an element with a branch current (a voltage source, VCVS, CCVS, op-amp, regulator or behavioural voltage source); one that isn't in the circuit, or that has no branch current such as a resistor, is refused as `SimError::InvalidComponent` before any analysis runs.
+`control_source` is the `id` of the voltage source whose branch current is sensed, positive from its `+` terminal through it to `-`, as in SPICE. It must name an element with a branch current (a voltage source, VCVS, CCVS, op-amp, regulator or behavioural voltage source); one that isn't in the circuit, or that has no branch current such as a resistor, is refused as `SimError::InvalidComponent` before any analysis runs. An inductor has no branch current either, as in SPICE: to sense one, put a 0 V voltage source in series with it and name that source.
 
 The current sources follow SPICE's `G` and `F` and sindr's own `CurrentSource`: a positive `I_out` flows through the source from `out_from` to `out_to`, so it is drawn out of `out_from` and pushed into `out_to`.
 
@@ -618,7 +618,7 @@ pub struct TimestepSnapshot {
 
 ### CSV export
 
-`TransientData`, `AcResult`, `DcSweepResult` and `TempSweepResult` each have `to_csv()`. It writes one row per point: the scale first (`time`, `frequency`, the swept source's id, or `temperature` in K), then `v(<node>)` for each node in name order, then `i(<id>)` (each component's `current_through`) in circuit order. AC writes each node as `re(v(<node>))` and `im(v(<node>))`. Numbers read back as the same `f64`, and names with commas or quotes are quoted.
+`TransientData`, `AcResult`, `DcSweepResult` and `TempSweepResult` each have `to_csv()`. It writes one row per point: the scale first (`time`, `frequency`, the swept source's id, or `temperature` in K), then `v(<node>)` for each node in name order, then `i(<id>)` (each component's `current_through`) in circuit order. AC writes each node as `re(v(<node>))` and `im(v(<node>))`, then each branch current as `re(i(<id>))` and `im(i(<id>))`, ids in name order. Numbers read back as the same `f64`, and names with commas or quotes are quoted.
 
 ```rust,no_run
 # use sindr::*;
@@ -644,7 +644,7 @@ let result = solve_transient_with_progress(&circuit, &TransientConfig::new(1.0, 
 
 ### Transient sessions
 
-`solve_transient` runs to `tstop` in one call. A `TransientSession` holds the run open, for a circuit paired with something outside it: firmware on an emulated microcontroller, a user turning a knob, a sensor whose surroundings change. It follows FMI 3.0 co-simulation: `advance_to(t)` integrates to `t` (FMI's `doStep`), `set_source(id, value)` and `set_param(id, Param::…)` change an input at the time reached, and `run_until(t_max, &[Event])` stops early at the first event, located to its tolerance.
+`solve_transient` runs to `tstop` in one call. A `TransientSession` holds the run open, for a circuit paired with something outside it: firmware on an emulated microcontroller, a user turning a knob, a sensor whose surroundings change. Its stepping is modelled on FMI 3.0 co-simulation, though it isn't an FMI implementation (no FMU, no `modelDescription.xml`): `advance_to(t)` integrates to `t` (like FMI's `doStep`), `set_source(id, value)` and `set_param(id, Param::…)` change an input at the time reached, and `run_until(t_max, &[Event])` stops early at the first event, located to its tolerance.
 
 ```rust,no_run
 # use sindr::*;
@@ -670,7 +670,7 @@ let hit = sim.run_until(10.0, &[Event::crosses("int0", 2.5, Edge::Rising)])?;
 
 ### Which engine produced a result
 
-`sindr::VERSION` (and `sindr::devices::VERSION`) is the crate's version as a string, such as `"0.3.1"`. Store it with saved results, so a rerun can tell a change in the design from a change in the engine.
+`sindr::VERSION` (and `sindr::devices::VERSION`) is the crate's version as a string, such as `"0.3.2"`. Store it with saved results, so a rerun can tell a change in the design from a change in the engine.
 
 ## AC analysis
 
@@ -769,7 +769,7 @@ for (source, total) in noise.sources.iter().zip(&noise.source_totals) {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Each point has the output and input-referred densities (`output_density()`, `input_density()`, per √Hz) and each source's contribution. The totals integrate over the band as ngspice does. Noise is at 27 °C, except a thermistor's, which is at its own temperature. Sources, controlled sources, op-amps, comparators, regulators, switches, fuses, IGBTs and a diode's series resistance are noiseless.
+Each point has the output and input-referred densities (`output_density()`, `input_density()`, per √Hz) and each source's contribution. The totals integrate over the band as ngspice does. Noise is at 27 °C, except a thermistor's, which is at its own temperature. Sources, controlled sources, op-amps, comparators, regulators, switches, fuses and IGBTs are noiseless; a diode's shot and flicker noise sit behind its series resistance, which adds its own thermal noise, as in ngspice.
 
 ## Pole-zero
 
@@ -919,6 +919,7 @@ let mc = monte_carlo(&circuit, &MonteCarloConfig::new(tolerances.clone(), 1000).
                      &[bandwidth], |c| solve_ac(c, &ac))?;
 let s = mc.stats("f3db").unwrap();          // mean, std_dev, min, max, measured, failed
 let yield_ = mc.yield_within("f3db", 1.4e3, 1.8e3);
+let (low, high) = mc.yield_interval("f3db", 1.4e3, 1.8e3).unwrap(); // 95 % Wilson interval
 
 let worst = corners(&circuit, &tolerances, &Corners::All, &[bandwidth], |c| solve_ac(c, &ac))?;
 ```
@@ -1108,6 +1109,7 @@ One small program per capability in [`examples/`](./examples), run with `cargo r
 | `import_netlist` | Importing a schematic netlist with a test bench |
 | `parse_netlist` | SPICE input |
 | `fourier` | Harmonics, THD and an FFT of a clipped sine (`.four`) |
+| `firmware_loop` | A `TransientSession`: a firmware PI loop regulating a buck converter, and an over-voltage trip |
 | `vs_ngspice` | Timing against ngspice on the same decks (needs `ngspice` on the PATH) |
 | `list_examples`, `run_example` | The built-in named circuits |
 
@@ -1157,7 +1159,7 @@ A definition the solver refuses carries its cause as fields, so match on the var
 | Only linear elements | Direct MNA (LU factorisation) |
 | Nonlinear elements (diodes, BJTs, MOSFETs, IGBTs, comparators…) | Newton-Raphson iteration |
 | Reactive elements (C, L, Varactor, Transformer, parasitic caps, a diode whose model sets `cjo` or `tt`) or waveform sources | Transient (Gear-2 by default) |
-| Both reactive and nonlinear | Transient with per-step Newton-Raphson |
+| Both reactive and nonlinear (a varactor is both) | Transient with per-step Newton-Raphson |
 
 The transient solver steps up to `tstep` (or `tmax`, if smaller), shortens a step where the local truncation error would exceed SPICE's default tolerances (RELTOL 1e-3, VNTOL 1 µV, TRTOL 7), and lands exactly on every corner of a source waveform. A step whose Newton-Raphson solve fails is halved and retried. One that fails even at a millionth of `tstep` is a regenerative edge with nothing to slow it (a multivibrator's or Schmitt trigger's, transistors without junction capacitance): the node voltages jump while the capacitors hold theirs, and the stepper follows the jump by pseudo-transient continuation, then restarts the integration after it. `stats.jumped_steps` counts those.
 

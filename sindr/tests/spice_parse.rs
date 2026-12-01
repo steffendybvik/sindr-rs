@@ -91,7 +91,7 @@ fn meas_statistics_and_views() {
             ),
             (
                 MeasureAnalysis::Ac,
-                stat("ph", Signal::v("a").phase(), Stat::Max)
+                stat("ph", Signal::v("a").phase_radians(), Stat::Max)
             ),
             (MeasureAnalysis::Ac, stat("mag", Signal::v("a"), Stat::Max)),
             (MeasureAnalysis::Dc, stat("top", Signal::v("a"), Stat::Max)),
@@ -238,15 +238,31 @@ fn a_b_source_minus_is_always_looser_than_power() {
     }
 }
 
-/// sindr's `^` is right-associative, ngspice's left (it gives 64 for
-/// `{2**3**2}` and (2^-3)^2 for `{2^-3^2}`); a minus in an exponent stays
-/// looser than the `^` after it.
+/// `^` groups to the left, as in ngspice 47 (`{2**3**2}` is 64), and an
+/// exponent's minus binds to it: `{2^-3^2}` is (2^−3)^2.
 #[test]
-fn power_is_right_associative() {
-    assert_eq!(param_value("2^3^2"), 512.0);
-    assert_eq!(param_value("2**3**2"), 512.0);
-    assert_eq!(param_value("2^-3^2"), 2f64.powi(-9));
-    assert_eq!(param_value("2^-x^2"), 2f64.powi(-9));
+fn power_is_left_associative() {
+    assert_eq!(param_value("2^3^2"), 64.0);
+    assert_eq!(param_value("2**3**2"), 64.0);
+    assert_eq!(param_value("2^-3^2"), 2f64.powi(-6));
+    assert_eq!(param_value("2^-x^2"), 2f64.powi(-6));
+    assert_eq!(param_value("2^(3^2)"), 512.0);
+}
+
+/// A chain of operators nests the tree one level per operator, so a long
+/// one is refused at the depth cap instead of overflowing the stack.
+#[test]
+fn long_operator_chain_is_an_error_not_a_stack_overflow() {
+    let deck = format!(
+        ".param p = {{{}}}\nV1 a 0 {{p}}\nR1 a 0 1\n.end\n",
+        ["1"; 50_000].join("+")
+    );
+    assert!(sindr::spice::parse_str(&format!("* chain\n{deck}")).is_err());
+    let short = format!(
+        "* chain\n.param p = {{{}}}\nV1 a 0 {{p}}\nR1 a 0 1\n.end\n",
+        ["1"; 200].join("+")
+    );
+    assert!(sindr::spice::parse_str(&short).is_ok());
 }
 
 // ----- Elements -------------------------------------------------------------
@@ -403,9 +419,20 @@ fn control_blocks_are_skipped() {
     assert_eq!(warned.len(), 1, "{warned:?}");
     assert!(warned[0].contains("`.control`"), "{warned:?}");
 
-    // An unclosed block runs to the end of the deck.
-    let deck = "* c\nV1 a 0 1\nR1 a 0 1k\n.control\nrun\n.end\n";
-    assert_eq!(parse_str(deck).unwrap().circuit.components.len(), 2);
+    // An unclosed block would take the rest of the deck with it: refused in
+    // strict mode, named in a lenient warning.
+    let deck = "* c\nV1 a 0 1\nR1 a 0 1k\n.control\nrun\nR2 a 0 1k\n.tran 1n 1u\n.end\n";
+    let err = parse_str(deck).unwrap_err().to_string();
+    assert!(err.contains("unclosed `.control`"), "{err}");
+    let netlist = parse_str_with_options(deck, lenient()).unwrap();
+    assert_eq!(netlist.circuit.components.len(), 2);
+    assert!(
+        warnings(&netlist)
+            .iter()
+            .any(|w| w.contains("unclosed `.control`")),
+        "{:?}",
+        warnings(&netlist)
+    );
 }
 
 /// A `$` comment set off by a comma takes the comma with it: ngspice 47
@@ -762,6 +789,27 @@ fn diode_area_multiplier_and_temperature() {
         CircuitElement::Diode(Diode { model: Some(m), .. }) => {
             assert_eq!((m.is, m.rs, m.ibv), (2e-14, 5.0, 2e-3));
         }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A positional area and `area=` on one D line: ngspice 47 refuses the
+/// line, so strict mode does too; lenient mode keeps the positional one.
+#[test]
+fn diode_area_given_twice() {
+    let deck = "* d\nV2 d 0 1\nD1 d 0 dmod 2 area=3\n.model dmod d(is=1e-14)\n.op\n.end\n";
+    let err = parse_str(deck).unwrap_err().to_string();
+    assert!(err.contains("area given both"), "{err}");
+    let netlist = parse_str_with_options(deck, lenient()).unwrap();
+    assert!(
+        warnings(&netlist)
+            .iter()
+            .any(|w| w.contains("area given both")),
+        "{:?}",
+        warnings(&netlist)
+    );
+    match element(&netlist, "d1") {
+        CircuitElement::Diode(Diode { model: Some(m), .. }) => assert_eq!(m.is, 2e-14),
         other => panic!("{other:?}"),
     }
 }

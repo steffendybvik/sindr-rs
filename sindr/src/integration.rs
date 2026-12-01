@@ -93,7 +93,8 @@ impl Integrator {
                     a2: w * w / (h * (1.0 + w)),
                     b1: 0.0,
                     order: 2,
-                    error_constant: 2.0 / 9.0,
+                    // BDF2's error constant at step ratio w; 2/9 at w = 1.
+                    error_constant: (1.0 + w).powi(2) / (6.0 * w * (1.0 + 2.0 * w)),
                 }
             }
         }
@@ -229,6 +230,27 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gear-2's error constant is the one its step ratio gives: one step
+    /// of x = t³ from exact history misses by `error_constant·h³·x‴`.
+    #[test]
+    fn gear2_error_constant_follows_the_step_ratio() {
+        let x = |t: f64| t * t * t;
+        for w in [0.25, 0.5, 1.0, 2.0, 4.0] {
+            let h = 1e-3;
+            let (t0, t1) = (1.0 - h / w, 1.0);
+            let t2 = t1 + h;
+            let g = Integrator::for_step(IntegrationMethod::Gear2, h, Some(h / w));
+            // a0·x2 + a1·x1 + a2·x0 = x′(t2)
+            let x2 = (3.0 * t2 * t2 - g.a1 * x(t1) - g.a2 * x(t0)) / g.a0;
+            let measured = (x2 - x(t2)).abs() / (h.powi(3) * 6.0);
+            assert!(
+                (measured / g.error_constant - 1.0).abs() < 1e-4,
+                "w {w}: {measured} vs {}",
+                g.error_constant
+            );
+        }
+    }
 
     /// A linear charge `q = C·v` gives the capacitor companion exactly.
     #[test]

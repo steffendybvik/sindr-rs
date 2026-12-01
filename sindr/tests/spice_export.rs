@@ -419,6 +419,8 @@ fn names_spice_cannot_hold_are_rejected() {
         ("R1", "f(x)"),
         ("R1", "GND"),
         ("R1", ".a"),
+        // ngspice reads `$b` as a comment, so the line loses its node.
+        ("R1", "$b"),
         ("", "a"),
     ] {
         let err = to_netlist(&one_resistor(id, a, "0"), "t").unwrap_err();
@@ -762,7 +764,8 @@ fn every_element_without_a_spice_primitive_is_unsupported() {
 }
 
 /// Waveforms with no SPICE form: a periodic wave of zero frequency has no
-/// PULSE period, and SPICE reads a zero SIN frequency as 1/TSTOP.
+/// PULSE period, and SPICE reads a zero SIN frequency as 1/TSTOP, so a
+/// delayed sine of frequency 0 can't be written.
 #[test]
 fn waveforms_without_a_spice_form_are_unsupported() {
     for wave in [
@@ -776,12 +779,6 @@ fn waveforms_without_a_spice_form_are_unsupported() {
             amplitude: 1.0,
             frequency: f64::INFINITY,
             offset: 0.0,
-        },
-        Waveform::Sine {
-            amplitude: 1.0,
-            frequency: 0.0,
-            offset: 0.0,
-            phase: 0.3,
         },
         Waveform::DampedSine {
             amplitude: 1.0,
@@ -1120,5 +1117,55 @@ fn names_that_would_clash_once_written_are_rejected() {
     match to_netlist(&circuit, "t").unwrap_err() {
         ExportError::BadName { what, .. } => assert_eq!(what, "block"),
         other => panic!("{other:?}"),
+    }
+}
+
+/// SPICE reads a PULSE edge or width of 0 as TSTEP or TSTOP and a SIN
+/// frequency of 0 as 1/TSTOP, so ideal edges and a still sine are written
+/// in a form ngspice reads as sindr does.
+#[test]
+fn zero_edges_and_a_still_sine_read_back_the_same() {
+    let waves = [
+        Waveform::Pulse {
+            v1: 0.0,
+            v2: 1.0,
+            delay: 1e-3,
+            rise_time: 0.0,
+            fall_time: 0.0,
+            pulse_width: 1e-3,
+            period: 0.0,
+        },
+        Waveform::Square {
+            amplitude: 1.0,
+            frequency: 1e3,
+            offset: 0.0,
+            duty: 0.5,
+        },
+        Waveform::Triangle {
+            amplitude: 1.0,
+            frequency: 1e3,
+            offset: 0.0,
+        },
+        Waveform::Sine {
+            amplitude: 1.0,
+            frequency: 0.0,
+            offset: 0.5,
+            phase: 0.3,
+        },
+    ];
+    for wave in waves {
+        let circuit = source_with(wave.clone(), 0.0);
+        let deck = to_netlist(&circuit, "t").unwrap();
+        assert!(!deck.contains(" 0 0 "), "{wave:?}: {deck}");
+        let back = parse_str(&deck.replace(".end", ".tran 0.1m 5m\n.end"))
+            .unwrap()
+            .circuit;
+        for t in [1e-6, 2e-4, 1.05e-3, 1.7e-3, 2.7e-3, 4.9e-3] {
+            let (got, want) = (source_value(&back, t), source_value(&circuit, t));
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{wave:?} at {t}: {got} vs {want}"
+            );
+        }
     }
 }

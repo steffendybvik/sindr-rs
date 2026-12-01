@@ -187,11 +187,18 @@ pub fn validate_circuit(circuit: &Circuit) -> Result<(), SimError> {
         if circuit.vsource_branch_index(source).is_some() {
             continue;
         }
-        let reason = if circuit.components.iter().any(|c| c.id() == source) {
+        let reason = if let Some(control) = circuit.components.iter().find(|c| c.id() == source) {
+            // SPICE's F and H sense voltage sources only; an inductor needs one in series.
+            let hint = if matches!(control, CircuitElement::Inductor(_)) {
+                "; to sense an inductor, put a 0 V voltage source in series with it and \
+                 sense that"
+            } else {
+                ""
+            };
             format!(
                 "control_source = `{source}` has no branch current to read: it must be a \
                  voltage-defined element (voltage source, VCVS, CCVS, op-amp, regulator or \
-                 behavioural voltage source)"
+                 behavioural voltage source){hint}"
             )
         } else {
             format!("control_source = `{source}` isn't in the circuit")

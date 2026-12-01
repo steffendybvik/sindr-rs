@@ -9,7 +9,7 @@
 //!   `RawWaveform` (PULSE / SIN / PWL) into `crate::Waveform`. SPICE's
 //!   `td/tr/tf/pw/period` for PULSE map directly, missing ones defaulting
 //!   as in ngspice (`td` 0, `tr`/`tf` the `.tran` TSTEP, `pw`/`per` its
-//!   TSTOP). SIN becomes a `Waveform::Sine`, or a `Waveform::DampedSine`
+//!   TSTOP), and so do those given as 0. A SIN frequency of 0 is 1/TSTOP. SIN becomes a `Waveform::Sine`, or a `Waveform::DampedSine`
 //!   when it has a delay `td` or a damping `theta`; its phase is in degrees,
 //!   as in ngspice.
 //! * **D** — look up `.model`; kind must be `D`. Other kinds raise
@@ -637,8 +637,13 @@ fn build_element(
         }
 
         RawElementBody::Behavioural { current, text } => {
-            let expr = crate::expression::Expression::parse_with(text, &|name| scope.get(name))
+            let mut expr = crate::expression::Expression::parse_with(text, &|name| scope.get(name))
                 .map_err(|e| card_error(format!("`{}`: {e}", raw.id)))?;
+            // `gnd` is ground here too, as on the element lines.
+            expr.rename(
+                |n| if n == "gnd" { "0" } else { n }.to_string(),
+                |s| s.to_string(),
+            );
             Ok(CircuitElement::Behavioural(Behavioural {
                 id: raw.id.clone(),
                 nodes: two_nodes(&raw.nodes, &raw.id)?,
@@ -746,7 +751,11 @@ fn translate_waveform(
                 Some((tstep, tstop)) => (tstep, tstop, tstop),
                 None => (0.0, f64::INFINITY, 0.0),
             };
-            let arg = |i: usize, default: f64| evals.get(i).copied().unwrap_or(default);
+            // ngspice reads an edge, width or period given as 0 as missing.
+            let arg = |i: usize, default: f64| match evals.get(i).copied() {
+                Some(v) if v != 0.0 || i == 2 => v,
+                _ => default,
+            };
             Ok(Waveform::Pulse {
                 v1: evals[0],
                 v2: evals[1],
@@ -773,7 +782,13 @@ fn translate_waveform(
                 .map(|e| eval_or_lift(e, scope))
                 .collect::<Result<Vec<_>, _>>()?;
             let arg = |i: usize| evals.get(i).copied().unwrap_or(0.0);
-            let (offset, amplitude, frequency) = (evals[0], evals[1], evals[2]);
+            let (offset, amplitude, mut frequency) = (evals[0], evals[1], evals[2]);
+            // ngspice reads a zero frequency as 1/TSTOP.
+            if frequency == 0.0 {
+                if let Some((_, tstop)) = tran.filter(|&(_, tstop)| tstop > 0.0) {
+                    frequency = 1.0 / tstop;
+                }
+            }
             let (delay, damping, phase) = (arg(3), arg(4), arg(5).to_radians());
             Ok(if delay == 0.0 && damping == 0.0 {
                 Waveform::Sine {
@@ -1042,6 +1057,15 @@ fn diode_instance(
     const KEYS: &[&str] = &["area", "m", "temp", "dtemp", "pj"];
     let values = instance_params(raw, params, KEYS, scope, strict, warnings)?;
     fet_flags(raw, flags, strict, warnings)?;
+    if area.is_some() && values.contains_key("area") {
+        // ngspice refuses the line; lenient mode keeps the positional one.
+        unsupported(
+            format!("`{}`: area given both positionally and as `AREA=`", raw.id),
+            &raw.span.file,
+            strict,
+            warnings,
+        )?;
+    }
     let area = match area {
         Some(expr) => eval_or_lift(expr, scope)?,
         None => values.get("area").copied().unwrap_or(1.0),

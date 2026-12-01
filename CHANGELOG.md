@@ -7,11 +7,120 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2]
+
+Correctness fixes from a math and physics pass checked against ngspice:
+transient step control, diode noise, BJT and varactor models, B-source
+slopes, measurements and the SPICE front end. Code written for 0.3.1
+still compiles: the additions are to non-exhaustive types. Some results
+change at run time, though: the circuits, decks and calls under Changed
+below now fail, or give different values.
+
+### Added
+
+- `View::PhaseRadians` and `Signal::phase_radians`: a phase in radians,
+  which a deck's `vp()` reads.
+- `sindr_devices::varactor::junction_charge`, the integral of the
+  junction capacitance, and `sindr_devices::diode::junction_conductance`,
+  the junction's conductance behind RS.
+- `measure` reads branch currents on AC results (`Signal::i`), through
+  `AcPoint::branch_current`. Inductors have no AC branch current.
+- `VariationResult::yield_interval` and `SpecSpread::yield_interval`: a
+  95 % Wilson confidence interval around a Monte Carlo yield, so 99 of
+  100 runs and 99 000 of 100 000 no longer read the same.
+- `examples/firmware_loop.rs`: a Rust control loop regulating a buck
+  converter through a `TransientSession`, stopped by an over-voltage
+  event.
+
+### Changed
+
+- `^` groups to the left in `.param`, `{…}` values and B sources, as in
+  ngspice: `2^3^2` is 64, not 512. A minus right after `^` still takes
+  the power behind it in a B source (`2^-3^2` is 2^−9); in `.param` it
+  is (2^−3)^2, as in ngspice.
+- `gnd` is ground, the same net as `0`, on element lines, subcircuit
+  pins and in B expressions, as in ngspice. A deck that used `gnd` as an
+  ordinary net now connects it to ground.
+- `u(0)` is ½ in a B source, as in ngspice (it was 0), and `a` is the
+  atto suffix (`1a` is 1e-18).
+- A deck's `.meas` `vp()` is in radians, as in ngspice; it was degrees.
+  `Signal::phase` stays in degrees, and displays as `vp(out)°`.
+- `Measure::rise_time` and `fall_time` of a step response (one that ends
+  past its start by at least half its swing) run 10–90 % of its initial
+  to final value, so an overshoot no longer stretches them. Pulses and
+  periodic signals keep the min-to-max swing.
+- A diode's or zener's shot and flicker noise sit behind its RS, which
+  adds its own thermal noise, as in ngspice. Integrated noise totals sum
+  each source's integrated power instead of fitting the summed PSD, so
+  they change slightly on coarse grids.
+- A varactor integrates its charge and counts as nonlinear, so its
+  transient runs per-step Newton with the gmin shunt: one charged
+  through 1 kΩ settles at the 1 kΩ / 1 TΩ divider, as in ngspice.
+- `validate_circuit`, and so every analysis, refuses a MOSFET with
+  `gamma` < 0, or `phi` ≤ 0 with `gamma` > 0; a JFET with `idss` < 0 or a
+  zero or non-finite `vp`; and a varactor with `phi` ≤ 0 or a negative
+  `cj0` or `m`. The first two failed as `InvalidSolution` before; the
+  varactor gave a wrong capacitance.
+- A transient checks every step's error, the first steps of a run and
+  those after a breakpoint, `set_source` or `set_param` included, so
+  steps there are shorter where the error demands it. Gear-2's error
+  estimate follows the step ratio.
+- SPICE import reads PULSE `tr`, `tf`, `pw` and `per` given as 0 as
+  missing (TSTEP or TSTOP), and a SIN frequency of 0 as 1/TSTOP, as
+  ngspice does. Export writes an ideal PULSE edge or width as a
+  trillionth of the waveform's longest time, and a sine of frequency 0
+  as its constant value.
+- SPICE import refuses, in strict mode, a `.control` with no `.endc`
+  and a D line giving its area both positionally and as `area=`;
+  lenient mode warns. Export refuses a node name starting with `$`.
+
+### Fixed
+
+- The first steps of a transient, and those after a restart, went
+  unchecked: an RC 10 µs after a pulse edge read 0.909 V where the exact
+  value is 0.99996 V.
+- A PULSE whose period ends at TSTOP dropped back to v1 at the last
+  point; it holds v2 there, as in ngspice.
+- A BJT junction with NF or NR above 1 went linear at 1.03 V instead of
+  40·N·Vt, so its current was far too low (2.97e-5 A instead of
+  8.20e-4 A at NF = 2, Vbe = 1.3 V). A BJT's reported Ic, Ie, power and
+  rating checks include the Early effect, which they left out.
+- A varactor didn't conserve charge over a swing.
+- A diode with RS gave the wrong noise (5.954e-10 V/√Hz where ngspice
+  gives 4.186e-10 in one case).
+- One B-source term with an infinite slope (`sqrt` at 0) zeroed the
+  slope in every other variable, so `.tf`, AC and noise read a gain of
+  0 through it.
+- A loop gain sweep starting past −180°, or with a negative real T at
+  its first point, gave a phase margin of the wrong sign.
+- The refusal of a CCCS or CCVS sensing an inductor says to sense a 0 V
+  source in series with it.
+- SPICE decks ngspice reads now parse: `dc=1`, a value ending in a `$`
+  comment (`1k$x`), and `.param p = -2^2` without braces. A long `.param`
+  chain (`1+1+…`) is an error instead of a stack overflow.
+- `.four` and `.meas` read a transient's t = 0 node voltages as their
+  first point, as ngspice does: `.four` over a run of exactly one period
+  failed as too short, and `find … at=0` and an integral from 0 couldn't
+  reach t = 0. `timesteps` still starts after the first step.
+- An operating point whose first Newton step overflowed a device (a
+  far-off `.nodeset`) failed with `InvalidSolution` at once; it now tries
+  gmin and source stepping first.
+- `AcResult::to_csv` writes the AC branch currents, as `re(i(<id>))` and
+  `im(i(<id>))` columns after the node voltages.
+- A Gaussian tolerance with a wide band at few sigmas (±50 % at 1σ)
+  could draw a zero or negative part value, failing about 2 % of runs
+  for the draw's sake. Those draws are redrawn; every other run gives
+  the same result for the same seed.
+- The `TransientSession` docs said it follows FMI 3.0; it is modelled on
+  FMI 3.0's co-simulation step, not an FMI implementation.
+
 ## [0.3.1]
 
 Correctness fixes across the solver, the FET models and the SPICE front
-end, and faster sweeps, AC and transients. Nothing breaks: the three
-additions are to non-exhaustive types.
+end, and faster sweeps, AC and transients. Code written for 0.3.0 still
+compiles: the three additions are to non-exhaustive types. Some results
+change at run time, though: the circuits and calls under Changed below
+that 0.3.0 accepted now fail, or give different values.
 
 ### Added
 
@@ -39,6 +148,22 @@ additions are to non-exhaustive types.
   mode now reaches. The simulator passed no such `vbs` before, but a
   caller of `threshold_voltage` or `mosfet_companion` with one gets a
   slightly lower threshold than 0.3.0's `sqrt(PHI − vbs)`.
+- `sindr_devices::mosfet::mosfet_companion` and `jfet::jfet_companion`
+  called with `vds < 0` return reverse-mode values (`id`, `gm`, `gds`
+  and the region of the device with drain and source swapped). The
+  JFET's old clamp on `vgs` is gone.
+- `MosfetResult::id_current` changes sign in reverse mode (the drain
+  pulled past the source). An NMOS with its gate tied to its source and
+  its drain pulled below the source now conducts through its channel,
+  not only its body diode, as in SPICE.
+- `validate_circuit`, and so every analysis, refuses a CCCS or CCVS
+  whose `control_source` has no branch current, an inductor included
+  (SPICE's F and H sense voltage sources only). 0.3.0 solved one
+  sensing an inductor in DC, and read 0 A in transient and AC. To sense
+  an inductor, put a 0 V source in series with it and sense that.
+- A SPICE SIN with a delay or a damping (`td` or `theta`) imports as
+  `Waveform::DampedSine`, not `Waveform::Sine`: code matching `Sine` on
+  an imported waveform falls into its wildcard arm for those.
 - A SPICE deck ends at its `.end`: lines after it are ignored. ngspice
   reads on, but its manual makes `.end` the last line. In an included
   file, `.end` is skipped and the rest of the file is read, as in
@@ -1372,7 +1497,8 @@ staged as `0.1.0-alpha.8`.
   semiconductor models (diode, BJT, MOSFET, JFET, IGBT, varactor, zener,
   Schottky, LED, photodiode, photoresistor, thermistor).
 
-[Unreleased]: https://github.com/steffendybvik/sindr-rs/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/steffendybvik/sindr-rs/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/steffendybvik/sindr-rs/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/steffendybvik/sindr-rs/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/steffendybvik/sindr-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/steffendybvik/sindr-rs/compare/v0.1.0...v0.2.0

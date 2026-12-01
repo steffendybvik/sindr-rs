@@ -15,7 +15,7 @@ use approx::assert_relative_eq;
 use sindr::spice::{
     parse_file, parse_str, parse_str_with_options, AnalysisRequest, ParseOptions, SpiceParseError,
 };
-use sindr::{Circuit, CircuitElement};
+use sindr::{Circuit, CircuitElement, Waveform};
 
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -852,4 +852,129 @@ fn params_keyword_on_subckt_and_instance_lines() {
     let op = sindr::solve_circuit(&netlist.circuit).unwrap();
     // ngspice 47: i(v1) = -2.5e-4.
     assert_relative_eq!(op.current("v1").unwrap().abs(), 2.5e-4, max_relative = 1e-9);
+}
+
+/// ngspice reads a PULSE edge, width or period given as 0 as missing
+/// (TSTEP, TSTOP), and a SIN frequency of 0 as 1/TSTOP.
+#[test]
+fn zero_pulse_and_sin_arguments_default_as_in_ngspice() {
+    let nl = parse_str(
+        "* zeros\nV1 a 0 PULSE(0 1 1m 0 0 1m 0)\nV2 b 0 SIN(0 1 0)\nR1 a 0 1k\nR2 b 0 1k\n.tran 0.1m 5m\n.end\n",
+    )
+    .unwrap();
+    let wave = |id: &str| {
+        nl.circuit
+            .components
+            .iter()
+            .find_map(|c| match c {
+                CircuitElement::VoltageSource(v) if v.id.eq_ignore_ascii_case(id) => {
+                    v.waveform.clone()
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    // ngspice: 0.5 halfway up a TSTEP edge starting at 1 ms.
+    assert!((wave("V1").evaluate(1.05e-3) - 0.5).abs() < 1e-9);
+    match wave("V2") {
+        Waveform::Sine { frequency, .. } => assert!((frequency - 200.0).abs() < 1e-9),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Lines ngspice 47 reads, checked against its `.op`: `dc=` on a source, a
+/// `$` straight after a value, `gnd` as ground, a `.param` without braces
+/// and `^`/`**` chains, which group to the left.
+#[test]
+fn reads_what_ngspice_reads() {
+    let deck = "* checks\n\
+        V1 a 0 1\n\
+        R1 a b 1k$x\n\
+        R2 b 0 1k\n\
+        V2 c 0 dc=1\n\
+        R3 c gnd 1k\n\
+        .param p = -2^2\n\
+        .param q = 2**3**2\n\
+        V3 d 0 {p}\n\
+        R4 d 0 1\n\
+        V4 e 0 {q}\n\
+        R5 e 0 1\n\
+        B1 f 0 v=2^3^2\n\
+        R6 f 0 1\n\
+        .op\n\
+        .end\n";
+    let nl = parse_str(deck).unwrap();
+    let op = sindr::solve_circuit(&nl.circuit).unwrap();
+    for (node, want) in [
+        ("b", 0.5),
+        ("c", 1.0),
+        ("d", -4.0),
+        ("e", 64.0),
+        ("f", 64.0),
+    ] {
+        let got = op.node_voltages[node];
+        assert!((got - want).abs() < 1e-9, "v({node}) = {got}, want {want}");
+    }
+    assert!((op.branch_currents["v2"] + 1e-3).abs() < 1e-12);
+}
+
+/// A seed that overflows a device on the first Newton step still reaches
+/// the convergence aids: ngspice gives v(d) = 3.921569 here.
+#[test]
+fn overflowing_nodeset_falls_back_to_the_convergence_aids() {
+    let src = "* nmos stage\n\
+               VDD vdd 0 5\n\
+               VG g 0 2\n\
+               RD vdd d 10k\n\
+               M1 d g 0 0 nm\n\
+               .model nm nmos vto=1 kp=2e-4 lambda=0.02\n\
+               .end\n";
+    let nl = parse_str(src).expect("parse");
+    let seed = HashMap::from([("d".to_string(), -30.0)]);
+    let result = sindr::Solver::new(sindr::SolverOptions::default().with_nodeset(seed))
+        .circuit(&nl.circuit)
+        .expect("solve");
+    assert_relative_eq!(result.node_voltages["d"], 3.921569, epsilon = 1e-5);
+}
+
+/// `.four` and `.meas` see the run's t = 0 state, as in ngspice: a run of
+/// exactly one period has a spectrum, and `find … at=0` and an integral
+/// from 0 read the operating point. The result's timesteps still start
+/// after the first step.
+#[test]
+fn four_and_meas_read_the_t0_point() {
+    use sindr::fourier::Fourier;
+    use sindr::measure::{Measure, Measurement, Signal, Stat};
+    let src = "* one period\n\
+               V1 in 0 SIN(1 1 1k)\n\
+               R1 in out 1k\n\
+               C1 out 0 1u\n\
+               .tran 10u 1m\n\
+               .end\n";
+    let nl = parse_str(src).expect("parse");
+    let config = nl.analyses[0].transient_config().expect(".tran config");
+    let result = sindr::solve_transient(&nl.circuit, &config).expect("solve");
+    assert!(result.transient.as_ref().unwrap().timesteps[0].time > 0.0);
+
+    let four = Fourier::new(1e3)
+        .on(&result, &Signal::v("in"))
+        .expect("one period is enough");
+    assert!((four.dc - 1.0).abs() < 1e-3, "dc {}", four.dc);
+    let fundamental = four.harmonic(1).unwrap().magnitude;
+    assert!(
+        (fundamental - 1.0).abs() < 1e-2,
+        "fundamental {fundamental}"
+    );
+
+    // The operating point: C1 charged to SIN's offset.
+    let at0 = Measurement::new("at0", Measure::find(Signal::v("out"), 0.0))
+        .on(&result)
+        .unwrap();
+    assert!((at0 - 1.0).abs() < 1e-9, "{at0}");
+    // 1 + sin over one period integrates to 1 ms·1 V.
+    let integral = Measurement::new("integ", Measure::stat(Signal::v("in"), Stat::Integral))
+        .window(0.0, 1e-3)
+        .on(&result)
+        .unwrap();
+    assert!((integral - 1e-3).abs() < 1e-6, "{integral}");
 }

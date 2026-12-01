@@ -344,6 +344,12 @@ pub fn junction_small_signal(
     (g_j, charge.charge(v_j, i_d, g_j).1)
 }
 
+/// The junction's own conductance `g_j` (S) at terminal voltage `v_d` (V),
+/// behind RS: [`diode_companion`]'s `g_d` is `g_j` seen through RS.
+pub fn junction_conductance(v_d: f64, params: &DiodeParams) -> f64 {
+    junction_current(junction_voltage(v_d, params), params).1
+}
+
 /// Stored charge (C) and its derivative with respect to the terminal
 /// voltage (F) of a diode at terminal voltage `v_d` (V, anode − cathode).
 ///

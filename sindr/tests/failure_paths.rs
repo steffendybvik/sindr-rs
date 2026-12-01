@@ -406,6 +406,31 @@ fn current_controlled_source_reading_a_resistor() {
     }
 }
 
+/// An inductor has no branch row in transient or AC, so it's refused in
+/// every analysis (SPICE's F and H sense voltage sources only), and the
+/// reason says how to sense it.
+#[test]
+fn current_controlled_source_reading_an_inductor() {
+    for (circuit, id) in current_controlled("L1").iter().zip(["F1", "H1"]) {
+        let mut circuit = circuit.clone();
+        circuit.components.push(CircuitElement::Inductor(Inductor {
+            id: "L1".into(),
+            nodes: ["a".into(), "c".into()],
+            inductance: 1e-3,
+            saturation: None,
+        }));
+        circuit.components.push(r("R3", "c", "0", 1e3));
+        every_analysis_fails(&circuit, |analysis, err| match err {
+            SimError::InvalidComponent { id: got, reason } => {
+                assert_eq!(got, id, "{analysis}");
+                assert!(reason.contains("`L1` has no branch current"), "{reason}");
+                assert!(reason.contains("0 V voltage source in series"), "{reason}");
+            }
+            other => panic!("{analysis}: expected InvalidComponent, got {other:?}"),
+        });
+    }
+}
+
 /// With its control a voltage source, each solves. V1's branch current
 /// is -1 mA (SPICE's sign: into its + terminal), so F1 pushes -2 mA into
 /// `b` through R2 and H1 holds `b` at -1 V.
@@ -634,6 +659,69 @@ mod decks {
                 }
                 other => panic!("{tran}: expected InvalidConfig, got {other:?}"),
             }
+        }
+    }
+}
+
+/// Device parameters a model can't evaluate are refused up front, naming
+/// the field, instead of solving to NaN (`InvalidSolution`) or to a silent
+/// 1 µF varactor.
+#[test]
+fn unusable_fet_and_varactor_parameters_are_refused() {
+    use sindr::element::{Jfet, Mosfet, Varactor};
+    use sindr::{JfetKind, MosfetKind, VaractorParams};
+    use sindr_devices::mosfet::MosfetParams;
+    let mosfet = CircuitElement::Mosfet(Mosfet {
+        id: "M1".into(),
+        nodes: ["g".into(), "d".into(), "0".into()],
+        kind: MosfetKind::Nmos,
+        params: MosfetParams {
+            gamma: 0.5,
+            phi: -0.6,
+            ..MosfetParams::default_nmos()
+        },
+        parasitic_caps: None,
+        body_diode: None,
+    });
+    let jfet = CircuitElement::Jfet(Jfet {
+        id: "J1".into(),
+        nodes: ["g".into(), "d".into(), "0".into()],
+        kind: JfetKind::NChannel,
+        idss: 10e-3,
+        vp: 0.0,
+        parasitic_caps: None,
+    });
+    let varactor = |phi: f64| {
+        CircuitElement::Varactor(Varactor {
+            id: "D1".into(),
+            nodes: ["g".into(), "d".into()],
+            params: VaractorParams {
+                phi,
+                ..Default::default()
+            },
+        })
+    };
+    for (element, id, field) in [
+        (mosfet, "M1", "params.phi"),
+        (jfet, "J1", "vp"),
+        (varactor(0.0), "D1", "params.phi"),
+        (varactor(-0.7), "D1", "params.phi"),
+    ] {
+        let circuit = Circuit::new(
+            "0",
+            vec![
+                v("V1", "g", "0", 1.0),
+                v("V2", "s", "0", 5.0),
+                r("R1", "s", "d", 1e3),
+                element,
+            ],
+        );
+        match validate_circuit(&circuit) {
+            Err(SimError::InvalidComponent { id: got, reason }) => {
+                assert_eq!(got, id);
+                assert!(reason.starts_with(field), "{reason}");
+            }
+            other => panic!("{id}: expected InvalidComponent, got {other:?}"),
         }
     }
 }

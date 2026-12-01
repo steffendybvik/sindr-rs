@@ -81,14 +81,14 @@ Each analysis but `.tf` is checked against [ngspice](https://ngspice.sourceforge
 <!-- accuracy:start -->
 | Analysis | Cases | Worst relative error | Worst other |
 |---|---|---|---|
-| Operating point | 22 | 7e-6 | — |
+| Operating point | 23 | 9e-6 | — |
 | DC sweep | 10 | 4e-5 | — |
 | Temperature sweep | 4 | 8e-7 | — |
 | AC | 15 | 3e-6 | 1e-4° phase |
 | Diode charge (AC) | 2 | 2e-4 | — |
-| Noise | 4 | 7e-7 | — |
+| Noise | 6 | 1e-6 | — |
 | Pole-zero | 2 | 1e-9 | — |
-| Transient | 15 | 3e-3 | 2.6 % of full scale |
+| Transient | 16 | 3e-3 | 2.6 % of full scale |
 <!-- accuracy:end -->
 
 The transient's worst is a switching BJT's collector on a 3 µs edge, where a 0.4 mV base error becomes 2.6 % of the current; its other cases stay under 0.15 %. Its worst relative error, 3e-3, is the averaged buck converter's inductor-ripple estimate against a switched buck in ngspice: a model against a different circuit, not the solver's error. Every case, and the tolerance its test holds it to, is in [`docs/ACCURACY.md`](./docs/ACCURACY.md); how the cases are built is in [`sindr/tests/golden/README.md`](./sindr/tests/golden/README.md). Both tables come from the test suite (`scripts/accuracy_table.py`).
@@ -177,7 +177,7 @@ cargo run --example parse_netlist
 
 ## Status
 
-`0.3.1`, [published on crates.io](https://crates.io/crates/sindr). Until 1.0, a breaking change bumps the minor version (`0.4.0`) and anything else the patch (`0.3.2`), so `sindr = "0.3"` never breaks on `cargo update`. The road to 1.0 is in [`ROADMAP.md`](./ROADMAP.md).
+`0.3.2`, [published on crates.io](https://crates.io/crates/sindr). Until 1.0, a breaking change bumps the minor version (`0.4.0`) and anything else the patch (`0.3.3`), so `sindr = "0.3"` never breaks on `cargo update`. The road to 1.0 is in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Scope & limitations
 

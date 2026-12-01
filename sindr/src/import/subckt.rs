@@ -281,9 +281,8 @@ fn subckt_headers(text: &str) -> Vec<(String, usize)> {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
-        match line.strip_prefix('+') {
-            Some(rest) if !lines.is_empty() => {
-                let last = lines.last_mut().expect("not empty");
+        match (line.strip_prefix('+'), lines.last_mut()) {
+            (Some(rest), Some(last)) => {
                 last.push(' ');
                 last.push_str(rest);
             }

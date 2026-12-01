@@ -112,6 +112,9 @@ pub enum View {
     /// Phase in degrees, AC only, unwrapped along the sweep so a phase that
     /// keeps falling past −180° reads −190°, not +170°.
     Phase,
+    /// [`Phase`](Self::Phase) in radians, as a SPICE deck's `vp` and `ip`
+    /// read it.
+    PhaseRadians,
 }
 
 /// A signal to measure: a [`Quantity`] read through a [`View`].
@@ -170,6 +173,12 @@ impl Signal {
         self.view = View::Phase;
         self
     }
+
+    /// The same signal's phase, in radians (AC only): a deck's `vp`.
+    pub fn phase_radians(mut self) -> Self {
+        self.view = View::PhaseRadians;
+        self
+    }
 }
 
 impl std::fmt::Display for Signal {
@@ -177,21 +186,23 @@ impl std::fmt::Display for Signal {
         let prefix = match (&self.quantity, self.view) {
             (Quantity::Voltage { .. }, View::Value) => "v",
             (Quantity::Voltage { .. }, View::Db) => "vdb",
-            (Quantity::Voltage { .. }, View::Phase) => "vp",
+            (Quantity::Voltage { .. }, View::Phase | View::PhaseRadians) => "vp",
             (Quantity::Current { .. }, View::Value) => "i",
             (Quantity::Current { .. }, View::Db) => "idb",
-            (Quantity::Current { .. }, View::Phase) => "ip",
+            (Quantity::Current { .. }, View::Phase | View::PhaseRadians) => "ip",
         };
+        // SPICE's `vp` is in radians; a phase in degrees is marked.
+        let unit = if self.view == View::Phase { "°" } else { "" };
         match &self.quantity {
             Quantity::Voltage {
                 node,
                 reference: None,
-            } => write!(f, "{prefix}({node})"),
+            } => write!(f, "{prefix}({node}){unit}"),
             Quantity::Voltage {
                 node,
                 reference: Some(r),
-            } => write!(f, "{prefix}({node},{r})"),
-            Quantity::Current { component } => write!(f, "{prefix}({component})"),
+            } => write!(f, "{prefix}({node},{r}){unit}"),
+            Quantity::Current { component } => write!(f, "{prefix}({component}){unit}"),
         }
     }
 }
@@ -258,7 +269,7 @@ fn real_view(signal: &Signal, y: f64) -> Result<f64, String> {
     match signal.view {
         View::Value => Ok(y),
         View::Db => Ok(20.0 * y.abs().log10()),
-        View::Phase => Err(format!(
+        View::Phase | View::PhaseRadians => Err(format!(
             "`{signal}` reads a phase, which only an AC result has"
         )),
     }
@@ -291,10 +302,19 @@ impl Measurable for SimulationResult {
         let Some(transient) = &self.transient else {
             return Ok(vec![(0.0, op_value(self, signal)?)]);
         };
-        transient
-            .timesteps
-            .iter()
-            .map(|step| {
+        // The run's t = 0 state leads, as in ngspice, for a node voltage.
+        // shortcut: no t = 0 point for currents, which the result doesn't
+        // keep; add one if a deck's `.meas` or `.four` on a current needs it.
+        let start = match &signal.quantity {
+            Quantity::Voltage { node, reference } if !transient.initial_voltages.is_empty() => {
+                let v = voltage_of(&transient.initial_voltages, node, reference.as_deref())?;
+                Some(Ok((0.0, real_view(signal, v)?)))
+            }
+            _ => None,
+        };
+        start
+            .into_iter()
+            .chain(transient.timesteps.iter().map(|step| {
                 let y = match &signal.quantity {
                     Quantity::Voltage { node, reference } => {
                         voltage_of(&step.node_voltages, node, reference.as_deref())?
@@ -304,7 +324,7 @@ impl Measurable for SimulationResult {
                     }
                 };
                 Ok((step.time, real_view(signal, y)?))
-            })
+            }))
             .collect()
     }
 }
@@ -333,37 +353,42 @@ impl Measurable for TempSweepResult {
 
 impl Measurable for AcResult {
     fn trace(&self, signal: &Signal) -> Result<Vec<(f64, f64)>, String> {
-        let (node, reference) = match &signal.quantity {
-            Quantity::Voltage { node, reference } => (node, reference.as_deref()),
-            Quantity::Current { .. } => {
-                return Err(format!(
-                    "`{signal}`: AC results hold node voltages only, not currents"
-                ))
-            }
-        };
-        let phasor = |p: &crate::ac_analysis::AcPoint, n: &str| -> Result<Complex64, String> {
-            p.node_voltages
-                .get(n)
-                .copied()
+        let node = |p: &crate::ac_analysis::AcPoint, n: &str| -> Result<Complex64, String> {
+            p.voltage(n)
                 .ok_or_else(|| format!("no node `{n}` in the result"))
+        };
+        let phasor = |p: &crate::ac_analysis::AcPoint| -> Result<Complex64, String> {
+            match &signal.quantity {
+                Quantity::Voltage { node: n, reference } => {
+                    let v = node(p, n)?;
+                    match reference {
+                        Some(r) => Ok(v - node(p, r)?),
+                        None => Ok(v),
+                    }
+                }
+                Quantity::Current { component } => p
+                    .branch_current(component)
+                    .ok_or_else(|| format!("`{component}` has no branch current in the AC result")),
+            }
         };
         let mut trace = Vec::with_capacity(self.points.len());
         let mut previous_phase: Option<f64> = None;
         for p in &self.points {
-            let mut v = phasor(p, node)?;
-            if let Some(r) = reference {
-                v -= phasor(p, r)?;
-            }
+            let v = phasor(p)?;
             let y = match signal.view {
                 View::Value => v.norm(),
                 View::Db => 20.0 * v.norm().log10(),
-                View::Phase => {
+                View::Phase | View::PhaseRadians => {
                     let mut ph = v.arg().to_degrees();
                     if let Some(prev) = previous_phase {
                         ph += 360.0 * ((prev - ph) / 360.0).round();
                     }
                     previous_phase = Some(ph);
-                    ph
+                    if signal.view == View::Phase {
+                        ph
+                    } else {
+                        ph.to_radians()
+                    }
                 }
             };
             trace.push((p.frequency, y));
@@ -510,10 +535,14 @@ pub enum Measure {
         /// Where it ends.
         targ: Crossing,
     },
-    /// Rise or fall time between two fractions of the signal's swing over
-    /// the window (0.1 and 0.9 for the usual 10–90 %). For a rise, from the
-    /// last time it rose through `low` before it first rose through `high`;
-    /// a fall the other way round.
+    /// Rise or fall time between two fractions of the signal's step (0.1
+    /// and 0.9 for the usual 10–90 %). A step response, one that ends past
+    /// its start in the edge's direction by at least half its swing, is
+    /// measured from its initial value to its final one, so overshoot
+    /// doesn't stretch it; any other signal (a pulse, a periodic one)
+    /// between its minimum and maximum over the window. For a rise, from
+    /// the last time it rose through `low` before it first rose through
+    /// `high`; a fall the other way round.
     Transition {
         /// The signal.
         signal: Signal,
@@ -852,8 +881,22 @@ fn transition(trace: &[(f64, f64)], edge: Edge, low: f64, high: f64) -> Result<f
     if swing == 0.0 {
         return Err("the signal doesn't move, so it has no transition".to_string());
     }
-    let lo = min + low * swing;
-    let hi = min + high * swing;
+    let (first, last) = (trace[0].1, trace[trace.len() - 1].1);
+    let step = match edge {
+        Edge::Rise => last - first,
+        Edge::Fall => first - last,
+        Edge::Cross => 0.0,
+    };
+    // A step response runs from where it starts to where it settles; the
+    // fractions are of that step, whichever way it goes.
+    let (base, span) = if step >= 0.5 * swing {
+        let (from, to) = (first.min(last), first.max(last));
+        (from, to - from)
+    } else {
+        (min, swing)
+    };
+    let lo = base + low * span;
+    let hi = base + high * span;
     // A rise leaves `lo` and reaches `hi`; a fall leaves `hi` and reaches `lo`.
     let (start_level, end_level, rising) = match edge {
         Edge::Rise => (lo, hi, true),
@@ -1295,6 +1338,42 @@ mod tests {
         assert!(measure(&flat, Measure::rise_time(Signal::v("x"))).is_err());
     }
 
+    /// An underdamped step (ζ = 0.3, ωn = 1) rises 10–90 % of its final
+    /// value, not of its overshooting peak, as a step response's rise time
+    /// is defined; and falls the same way mirrored.
+    #[test]
+    fn step_rise_time_is_against_the_final_value() {
+        let (zeta, wd) = (0.3f64, (1.0f64 - 0.09).sqrt());
+        let y = |t: f64| 1.0 - (-zeta * t).exp() * ((wd * t).cos() + zeta / wd * (wd * t).sin());
+        let first_reach = |level: f64| {
+            let (mut lo, mut hi) = (0.0, 3.0);
+            for _ in 0..100 {
+                let mid = 0.5 * (lo + hi);
+                if y(mid) < level {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let want = first_reach(0.9) - first_reach(0.1);
+        let rise: Vec<(f64, f64)> = (0..=40_000)
+            .map(|k| (k as f64 * 1e-3, y(k as f64 * 1e-3)))
+            .collect();
+        close(
+            measure(&rise, Measure::rise_time(Signal::v("x"))).unwrap(),
+            want,
+            1e-4,
+        );
+        let fall: Vec<(f64, f64)> = rise.iter().map(|&(t, v)| (t, 2.0 - v)).collect();
+        close(
+            measure(&fall, Measure::fall_time(Signal::v("x"))).unwrap(),
+            want,
+            1e-4,
+        );
+    }
+
     #[test]
     fn settling_into_a_band() {
         // Decaying overshoot: 2, 0.5, 1.2, 0.95, 1.0 around a final value of 1.
@@ -1360,6 +1439,13 @@ mod tests {
             .on(&ac)
             .unwrap();
         close(phase, -45.0, 0.5);
+        // A deck's `vp` is in radians: ngspice's `find vp(out) at=1k` on
+        // this RC gives −1.41297, −atan(2π·1k·RC).
+        let vp = Measurement::new("vp", Measure::find(Signal::v("out").phase_radians(), 1e3))
+            .on(&ac)
+            .unwrap();
+        let want = -(2.0 * std::f64::consts::PI * 1e3 * 1e-3).atan();
+        assert!((vp - want).abs() < 2e-3, "{vp} vs {want}");
         // Ground is in the AC result too.
         let v_in = Measurement::new("vin", Measure::find(Signal::v_diff("in", "0"), fc))
             .on(&ac)
@@ -1369,7 +1455,17 @@ mod tests {
         assert!(current
             .unwrap_err()
             .to_string()
-            .contains("node voltages only"));
+            .contains("has no branch current"));
+        // A source's current: |I| = |V(in) − V(out)| / R at every point.
+        let i_max = Measurement::new("i", Measure::stat(Signal::i("V1"), Stat::Max))
+            .on(&ac)
+            .unwrap();
+        let expect = ac
+            .points
+            .iter()
+            .map(|p| (p.voltage("in").unwrap() - p.voltage("out").unwrap()).norm() / 1e3)
+            .fold(0.0, f64::max);
+        close(i_max, expect, 1e-12);
     }
 
     #[test]
@@ -1504,12 +1600,13 @@ mod tests {
     fn signals_display_as_spice_expressions() {
         assert_eq!(Signal::v("out").to_string(), "v(out)");
         assert_eq!(Signal::v("out").db().to_string(), "vdb(out)");
-        assert_eq!(Signal::v("out").phase().to_string(), "vp(out)");
+        assert_eq!(Signal::v("out").phase().to_string(), "vp(out)°");
+        assert_eq!(Signal::v("out").phase_radians().to_string(), "vp(out)");
         assert_eq!(Signal::v_diff("a", "b").to_string(), "v(a,b)");
         assert_eq!(Signal::v_diff("a", "b").db().to_string(), "vdb(a,b)");
         assert_eq!(Signal::i("R1").to_string(), "i(R1)");
         assert_eq!(Signal::i("R1").db().to_string(), "idb(R1)");
-        assert_eq!(Signal::i("R1").phase().to_string(), "ip(R1)");
+        assert_eq!(Signal::i("R1").phase().to_string(), "ip(R1)°");
     }
 
     fn divider() -> Circuit {
@@ -1550,7 +1647,7 @@ mod tests {
         let phase = reason(final_of(Signal::v("out").phase()));
         assert_eq!(
             phase,
-            "`vp(out)` reads a phase, which only an AC result has"
+            "`vp(out)°` reads a phase, which only an AC result has"
         );
         // 0 V in dB is −∞: an error, not a number that passes a spec.
         let zero = reason(final_of(Signal::v("0").db()));

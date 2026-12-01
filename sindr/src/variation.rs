@@ -137,7 +137,10 @@ pub enum Distribution {
     Uniform,
     /// Normal about the nominal, with the band `relative` at `sigmas`
     /// standard deviations: a 1 % part at 3σ has σ = 0.33 %. Unclipped, so
-    /// a draw falls outside the band about 0.27 % of the time at 3σ.
+    /// a draw falls outside the band about 0.27 % of the time at 3σ. A draw
+    /// that would take the value to zero or past it (a deviation of −100 %
+    /// or less, possible for a wide band at few sigmas) is redrawn; every
+    /// other draw stands.
     Gaussian {
         /// Standard deviations the band spans, above 0.
         sigmas: f64,
@@ -322,13 +325,28 @@ impl VariationResult {
     /// `[min, max]`; a run that couldn't take it fails. `None` for an
     /// unknown name.
     pub fn yield_within(&self, name: &str, min: f64, max: f64) -> Option<f64> {
-        let k = self.stats.iter().position(|s| s.name == name)?;
-        let pass = self
-            .runs
-            .iter()
-            .filter(|run| matches!(run.measurements[k], Ok(v) if (min..=max).contains(&v)))
-            .count();
+        let pass = self.passing(name, min, max)?;
         Some(pass as f64 / self.runs.len() as f64)
+    }
+
+    /// The 95 % confidence interval `(low, high)` of
+    /// [`yield_within`](Self::yield_within), a Wilson score interval: 99
+    /// passes of 100 runs give (0.946, 0.998), 99 000 of 100 000 give
+    /// (0.9894, 0.9906). `None` for an unknown name.
+    pub fn yield_interval(&self, name: &str, min: f64, max: f64) -> Option<(f64, f64)> {
+        let pass = self.passing(name, min, max)?;
+        Some(wilson_95(pass, self.runs.len()))
+    }
+
+    /// Runs whose measurement `name` lies in `[min, max]`.
+    fn passing(&self, name: &str, min: f64, max: f64) -> Option<usize> {
+        let k = self.stats.iter().position(|s| s.name == name)?;
+        Some(
+            self.runs
+                .iter()
+                .filter(|run| matches!(run.measurements[k], Ok(v) if (min..=max).contains(&v)))
+                .count(),
+        )
     }
 
     /// Each of `specs` judged on every run, by the measurement of the same
@@ -376,6 +394,24 @@ impl VariationResult {
             })
             .collect()
     }
+}
+
+/// The 95 % Wilson score interval of `passed` successes in `runs`. Unlike
+/// p ± z·√(p(1−p)/n) it stays inside [0, 1] and has width at 0 and at
+/// `runs` passes. `(0, 1)` for no runs: nothing is known.
+fn wilson_95(passed: usize, runs: usize) -> (f64, f64) {
+    // Two-sided 95 % quantile of the standard normal.
+    const Z: f64 = 1.959_963_984_540_054;
+    if runs == 0 {
+        return (0.0, 1.0);
+    }
+    let n = runs as f64;
+    let p = passed as f64 / n;
+    let z2 = Z * Z;
+    let scale = 1.0 + z2 / n;
+    let centre = (p + z2 / (2.0 * n)) / scale;
+    let half = Z / scale * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt();
+    ((centre - half).max(0.0), (centre + half).min(1.0))
 }
 
 /// A spec's signed margin to its nearer limit (negative outside), as
@@ -432,6 +468,15 @@ pub struct SpecSpread {
     /// The run nearest a limit, or furthest past one. `None` when no run
     /// was measured.
     pub worst: Option<WorstRun>,
+}
+
+impl SpecSpread {
+    /// The 95 % confidence interval `(low, high)` of
+    /// [`yield_fraction`](Self::yield_fraction), a Wilson score interval:
+    /// how far the true yield may sit from it with this many runs.
+    pub fn yield_interval(&self) -> (f64, f64) {
+        wilson_95(self.passed, self.passed + self.failed + self.unmeasured)
+    }
 }
 
 /// Which runs a [`ratings_over`] analysis makes.
@@ -568,7 +613,13 @@ fn monte_carlo_plan(config: &MonteCarloConfig) -> Result<Vec<Vec<f64>>, SimError
                 .iter()
                 .map(|t| match t.distribution {
                     Distribution::Uniform => t.relative * (2.0 * rng.unit() - 1.0),
-                    Distribution::Gaussian { sigmas } => t.relative / sigmas * rng.normal(),
+                    // A draw at or past −100 % would zero or flip the part, failing the
+                    // run for the draw's sake, not the circuit's. Bounded for a tiny
+                    // `sigmas`, where half the draws land there; then the nominal.
+                    Distribution::Gaussian { sigmas } => (0..64)
+                        .map(|_| t.relative / sigmas * rng.normal())
+                        .find(|&d| d > -1.0)
+                        .unwrap_or(0.0),
                 })
                 .collect()
         })
@@ -992,6 +1043,87 @@ mod tests {
         let all = run_all(1001, run);
         let serial: Vec<_> = (0..1001).map(run).collect();
         assert_eq!(all, serial);
+    }
+
+    #[test]
+    fn wilson_matches_hand_values() {
+        let close = |(lo, hi): (f64, f64), (a, b): (f64, f64)| {
+            assert!(
+                (lo - a).abs() < 1e-12 && (hi - b).abs() < 1e-12,
+                "{lo} {hi}"
+            );
+        };
+        // p̃ = (k + z²/2)/(n + z²), half-width z·√(k(n−k)/n + z²/4)/(n + z²).
+        close(
+            wilson_95(99, 100),
+            (0.945_513_803_821_294_6, 0.998_232_567_935_859_3),
+        );
+        close(
+            wilson_95(99_000, 100_000),
+            (0.989_364_213_963_054, 0.990_598_141_186_614_8),
+        );
+        // 0/n and n/n: z²/(n + z²) and n/(n + z²).
+        close(wilson_95(0, 10), (0.0, 0.277_532_799_862_889_2));
+        close(wilson_95(10, 10), (0.722_467_200_137_110_7, 1.0));
+        assert_eq!(wilson_95(0, 0), (0.0, 1.0));
+    }
+
+    #[test]
+    fn spec_spread_interval_counts_every_run() {
+        let spread = SpecSpread {
+            name: "v".into(),
+            passed: 99,
+            failed: 0,
+            unmeasured: 1,
+            yield_fraction: 0.99,
+            worst: None,
+        };
+        assert_eq!(spread.yield_interval(), wilson_95(99, 100));
+    }
+
+    fn gaussian_plan(relative: f64, sigmas: f64, runs: usize) -> Vec<f64> {
+        let t = Tolerance::new("r1", Parameter::Resistance, relative)
+            .with_distribution(Distribution::Gaussian { sigmas });
+        let config = MonteCarloConfig::new(vec![t], runs).with_seed(3);
+        let plan = monte_carlo_plan(&config).unwrap();
+        plan.into_iter().map(|run| run[0]).collect()
+    }
+
+    /// The draw before redrawing existed.
+    fn unbounded_draw(relative: f64, sigmas: f64, run: usize) -> f64 {
+        relative / sigmas * SplitMix64::for_run(3, run as u64).normal()
+    }
+
+    #[test]
+    fn gaussian_redraws_only_non_positive_values() {
+        // ±50 % at 1σ: about 2.3 % of plain draws reach −100 %.
+        let plan = gaussian_plan(0.5, 1.0, 5000);
+        assert!(plan.iter().all(|&d| d > -1.0));
+        let mut redrawn = 0;
+        for (k, &d) in plan.iter().enumerate() {
+            let before = unbounded_draw(0.5, 1.0, k);
+            if before > -1.0 {
+                assert_eq!(d, before);
+            } else {
+                redrawn += 1;
+            }
+        }
+        assert!(redrawn > 50, "{redrawn}");
+    }
+
+    #[test]
+    fn gaussian_at_3_sigma_draws_as_before() {
+        let plan = gaussian_plan(0.05, 3.0, 5000);
+        for (k, &d) in plan.iter().enumerate() {
+            assert_eq!(d, unbounded_draw(0.05, 3.0, k));
+        }
+    }
+
+    #[test]
+    fn gaussian_redraw_gives_up_at_the_nominal() {
+        // σ of 0.9·10³⁰⁰: half the draws land past −100 %.
+        let plan = gaussian_plan(0.9, 1e-300, 2000);
+        assert!(plan.iter().all(|&d| d > -1.0));
     }
 
     #[test]
