@@ -93,7 +93,7 @@ Each analysis but `.tf` is checked against [ngspice](https://ngspice.sourceforge
 | Temperature sweep | 4 | 8e-7 | — |
 | AC | 15 | 3e-6 | 1e-4° phase |
 | Diode charge (AC) | 2 | 2e-4 | — |
-| Noise | 10 | 3e-6 | — |
+| Noise | 11 | 3e-6 | — |
 | Pole-zero | 2 | 1e-9 | — |
 | Transient | 16 | 3e-3 | 2.6 % of full scale |
 <!-- accuracy:end -->
@@ -982,7 +982,7 @@ for (source, total) in noise.sources.iter().zip(&noise.source_totals) {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Each point has the output and input-referred densities (`output_density()`, `input_density()`, per √Hz) and each source's contribution. The totals integrate over the band as ngspice does. Noise is at 27 °C, except a thermistor's, which is at its own temperature. Sources, controlled sources, op-amps, comparators, regulators, switches, fuses and IGBTs are noiseless; a diode's shot and flicker noise sit behind its series resistance, which adds its own thermal noise, as in ngspice.
+Each point has the output and input-referred densities (`output_density()`, `input_density()`, per √Hz) and each source's contribution. The totals integrate over the band as ngspice does. Thermal noise is at each part's own temperature, as in ngspice: a diode's RS at the diode's `temperature` (its junction temperature when self-heated), a thermistor at its own. Resistors, MOSFETs and JFETs, whose models carry no temperature, are at 27 °C. Sources, controlled sources, op-amps, comparators, regulators, switches, fuses and IGBTs are noiseless; a diode's shot and flicker noise sit behind its series resistance, which adds its own thermal noise, as in ngspice.
 
 ### Pole-zero
 
@@ -1640,7 +1640,7 @@ These are gaps a SPICE user would reasonably expect. They are plausible addition
 | `.ac` (small-signal AC) | ✅ | swept frequency response |
 | `.tf` (transfer function) | ✅ | DC small-signal gain, input and output resistance (`solve_tf`). For a current output (`I(Vx)`) sindr gives the output resistance seen at that branch, where ngspice prints 1e20 |
 | Temperature sweep (`temperature_sweep`) | ✅ | each junction device's `temperature`; each point an operating point, as `.op`; no `.temp` card |
-| `.noise` (noise analysis) | ✅ | thermal, shot and flicker (`solve_noise`), at 27 °C. Op-amps, regulators and controlled sources are noiseless; no BJT base-resistance noise |
+| `.noise` (noise analysis) | ✅ | thermal, shot and flicker (`solve_noise`); a diode's RS noise is at its own (or self-heated) temperature, resistors' and FET channels' at 27 °C. Op-amps, regulators and controlled sources are noiseless; no BJT base-resistance noise |
 | `.disto` / harmonic distortion | ❌ | |
 | `.pz` (pole-zero) | ✅ | poles and zeros of a voltage gain or transimpedance between node pairs (`solve_pz`). A repeated root is only accurate to about √ε; a root more than ~1e13 times the circuit's own frequency scale counts as infinite |
 | `.sens` (sensitivity) | ⚠️ | DC (`solve_sensitivity`) and AC (`solve_ac_sensitivity`, `.sens ... ac`), for resistance, source values, all four controlled-source gains, and diode (IS, N, RS), BJT (BF, IS, BR, NF, NR, VAF) and MOSFET (KP, VTO, LAMBDA) model parameters; in AC also C, L, the stimulus's AC magnitude and a diode's CJO and TT. AC holds the bias point fixed, as ngspice does: a parameter's effect through the operating point (and so on every other device's small-signal conductances) is left out, and a source's DC value has no AC entry. No entries for LED, Schottky, photodiode, JFET or IGBT parameters, a diode's BV/IBV, VJ/M/FC, or a transformer. A zener, and a MOSFET's body diode (`<id>.body`), get a diode's IS, N and RS. A self-heated device is held at its balanced junction temperature (the thermal loop's dependence on the parameter is left out) |
@@ -3174,9 +3174,14 @@ density (A²/Hz), set by the DC operating point:
 | MOSFET | flicker | drain–source | `KF·\|Id\|^AF / f` |
 | JFET | channel thermal | drain–source | `(8/3)·kT·gm` |
 
-`T` is 300.15 K (27 °C), as in SPICE, except that a thermistor's thermal
-noise uses its own temperature. Sources, controlled sources, op-amps,
-regulators, switches, fuses and IGBTs are noiseless. A diode's shot and
+`T` is the part's own temperature, as in ngspice: a diode's or Zener's
+`temperature` (its balanced junction temperature when self-heated, the
+temperature its small-signal model is linearised at) for RS, a
+thermistor's for its resistance. Parts whose model has no temperature
+(resistors, potentiometers, photoresistors, MOSFETs and JFETs) are at
+300.15 K (27 °C). Shot and flicker noise don't depend on `T`. Sources,
+controlled sources, op-amps, regulators, switches, fuses and IGBTs are
+noiseless. A diode's shot and
 flicker sources sit in its junction, behind RS, as ngspice places them:
 they reach the terminals as `i/(1 + RS·Y_j)`, `Y_j` the junction's
 `g_j + jωC_j`, and RS's own noise voltage as `e·Y_j/(1 + RS·Y_j)`.

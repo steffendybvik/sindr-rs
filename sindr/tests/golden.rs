@@ -1230,6 +1230,22 @@ fn noise_diode_rs() {
     );
 }
 
+/// The same diode at 400 K from its `temp=`: IS and kT/q move the bias
+/// point, and RS's thermal noise is at the diode's 400 K, as ngspice puts
+/// it. No CJO, which ngspice scales with temperature and sindr doesn't.
+#[test]
+fn noise_diode_hot() {
+    let result = noise(&parse("noise_diode_hot"), "v1", "a", 5, (10.0, 1e9));
+    check_noise(
+        "noise_diode_hot",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
 /// Band totals with shot and 1/f noise on a decade grid: each source is
 /// integrated on its own and the powers summed, as ngspice does.
 #[test]

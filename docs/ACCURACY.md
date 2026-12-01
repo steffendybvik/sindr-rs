@@ -69,6 +69,7 @@ largest deviation over every quantity and point the case checks;
 | `cv_1n5819` | Diode charge (AC) | 2e-6 | 1e-3 |
 | `noise_bjt_ce` | Noise | 7e-7 | 1e-5 |
 | `noise_bjt_flicker` | Noise | 8e-7 | 1e-5 |
+| `noise_diode_hot` | Noise | 5e-7 | 1e-5 |
 | `noise_diode_rs` | Noise | 7e-7 | 1e-5 |
 | `noise_diode_total` | Noise | 1e-6 | 1e-5 |
 | `noise_jfet_cs` | Noise | 3e-6 | 1e-5 |
