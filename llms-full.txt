@@ -14714,6 +14714,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! switch sticks on, and `run_until` stops the run where the output crosses
 //! the over-voltage trip, as a comparator interrupt would, so the handler
 //! can shut the input off.
+//!
+//! At 1 A through 47 µH the inductor current reaches zero each period
+//! (discontinuous mode), so the loop settles near a duty of 0.27, below
+//! the continuous-mode (Vout + Vf) / (Vin + Vf) of about 0.32. The ADC
+//! samples at the start of each period, so it doesn't see the ~180 mV
+//! ripple within it.
 
 use sindr::element::{Capacitor, Diode, Inductor, Resistor, Switch, VoltageSource};
 use sindr::{Circuit, CircuitElement, Edge, Event, Param, TransientConfig, TransientSession};
@@ -14822,7 +14828,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (lo, hi) = settled
         .iter()
         .fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-    println!("regulated: mean {mean:.3} V, {lo:.3}..{hi:.3} V over the last 2 ms");
+    println!("regulated: ADC mean {mean:.3} V, {lo:.3}..{hi:.3} V over the last 2 ms");
 
     // A fault: the switch sticks on and the loop no longer runs. The
     // over-voltage comparator's interrupt is the event the session stops at.
