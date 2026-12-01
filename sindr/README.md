@@ -919,6 +919,7 @@ let mc = monte_carlo(&circuit, &MonteCarloConfig::new(tolerances.clone(), 1000).
                      &[bandwidth], |c| solve_ac(c, &ac))?;
 let s = mc.stats("f3db").unwrap();          // mean, std_dev, min, max, measured, failed
 let yield_ = mc.yield_within("f3db", 1.4e3, 1.8e3);
+let (low, high) = mc.yield_interval("f3db", 1.4e3, 1.8e3).unwrap(); // 95 % Wilson interval
 
 let worst = corners(&circuit, &tolerances, &Corners::All, &[bandwidth], |c| solve_ac(c, &ac))?;
 ```
