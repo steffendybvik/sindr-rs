@@ -25,6 +25,12 @@ below now fail, or give different values.
   the junction's conductance behind RS.
 - `measure` reads branch currents on AC results (`Signal::i`), through
   `AcPoint::branch_current`. Inductors have no AC branch current.
+- `VariationResult::yield_interval` and `SpecSpread::yield_interval`: a
+  95 % Wilson confidence interval around a Monte Carlo yield, so 99 of
+  100 runs and 99 000 of 100 000 no longer read the same.
+- `examples/firmware_loop.rs`: a Rust control loop regulating a buck
+  converter through a `TransientSession`, stopped by an over-voltage
+  event.
 
 ### Changed
 
@@ -101,6 +107,12 @@ below now fail, or give different values.
   gmin and source stepping first.
 - `AcResult::to_csv` writes the AC branch currents, as `re(i(<id>))` and
   `im(i(<id>))` columns after the node voltages.
+- A Gaussian tolerance with a wide band at few sigmas (±50 % at 1σ)
+  could draw a zero or negative part value, failing about 2 % of runs
+  for the draw's sake. Those draws are redrawn; every other run gives
+  the same result for the same seed.
+- The `TransientSession` docs said it follows FMI 3.0; it is modelled on
+  FMI 3.0's co-simulation step, not an FMI implementation.
 
 ## [0.3.1]
 
