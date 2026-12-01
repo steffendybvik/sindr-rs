@@ -214,6 +214,9 @@ fn failed_runs_are_recorded_not_fatal() {
     let all = result.yield_within("vout", 0.0, 10.0).unwrap();
     close(all, stats.measured as f64 / 100.0, 1e-12);
     assert_eq!(result.yield_within("nope", 0.0, 1.0), None);
+    let (low, high) = result.yield_interval("vout", 0.0, 10.0).unwrap();
+    assert!(low < all && all < high && high - low < 0.25, "{low} {high}");
+    assert_eq!(result.yield_interval("nope", 0.0, 1.0), None);
 }
 
 /// A tolerance inside an instance names its flattened id.
