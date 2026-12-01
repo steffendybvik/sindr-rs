@@ -8,6 +8,10 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
   parse:
     name: fuzz the SPICE and expression parsers and the import API
@@ -43,3 +47,13 @@ jobs:
         with:
           name: fuzz-artifacts
           path: fuzz/artifacts
+      # A scheduled run has no one watching it: open an issue so a crash isn't missed.
+      - name: Open an issue for the crash
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Weekly fuzz run failed on $(date -u +%F)" \
+            --body "The scheduled fuzz run failed: $RUN_URL. The crashing input is in its \`fuzz-artifacts\` artifact."
