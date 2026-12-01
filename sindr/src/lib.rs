@@ -324,53 +324,40 @@ pub mod examples;
 #[cfg_attr(docsrs, doc(cfg(feature = "examples")))]
 pub use examples::{get_examples, ExampleCircuit};
 
-pub mod ac_analysis;
-mod battery_state;
-pub mod circuit;
-mod composite;
-mod csv;
-pub mod datasheet;
-pub mod dc_sweep;
-pub mod design;
-mod device_params;
-pub mod element;
-pub mod error;
-pub mod fourier;
-pub mod handle;
-pub mod import;
-mod integration;
-pub mod loop_gain;
-pub mod measure;
+mod analysis;
+mod engine;
+
+pub use analysis::{
+    ac_analysis, dc_sweep, fourier, loop_gain, measure, noise, pole_zero, sensitivity, session,
+    solver, temp_sweep, transfer_function, variation,
+};
 // The matrix type is public only for sindr's own `mna_solve` bench, behind
 // the unstable `internals` feature.
-pub mod expression;
 #[cfg(feature = "internals")]
 #[doc(hidden)]
-pub mod mna;
+pub use engine::mna;
 #[cfg(not(feature = "internals"))]
-mod mna;
-mod newton_raphson;
-mod node_map;
-pub mod noise;
-mod op_amp;
-pub mod pole_zero;
+use engine::mna;
+use engine::{
+    battery_state, device_params, integration, newton_raphson, node_map, op_amp, stamp, thermal,
+    transient,
+};
+
+pub mod circuit;
+mod composite;
+pub mod datasheet;
+pub mod design;
+pub mod element;
+pub mod error;
+pub mod expression;
+pub mod handle;
+pub mod import;
 pub mod ratings;
 pub mod results;
-pub mod sensitivity;
-pub mod session;
-pub mod solver;
 #[cfg(feature = "spice")]
 #[cfg_attr(docsrs, doc(cfg(feature = "spice")))]
 pub mod spice;
-mod stamp;
-#[cfg(test)]
-mod stamp_jacobian_tests;
-pub mod temp_sweep;
-mod thermal;
-pub mod transfer_function;
-mod transient;
 pub mod validation;
-pub mod variation;
 pub mod waveform;
 
 pub use ac_analysis::{solve_ac, AcConfig, AcPoint, AcResult, FrequencySpacing};
