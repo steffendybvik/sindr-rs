@@ -16,6 +16,7 @@ largest deviation over every quantity and point the case checks;
 | `op_behavioural` | Operating point | 2e-9 | 1e-5 |
 | `op_bjt_card` | Operating point | 6e-7 | 1e-6 |
 | `op_bjt_ce` | Operating point | 4e-7 | 1e-5 |
+| `op_bjt_high_n` | Operating point | 9e-6 | 1e-5 |
 | `op_bjt_pnp` | Operating point | 4e-7 | 1e-6 |
 | `op_diode` | Operating point | 3e-7 | 1e-6 |
 | `op_diode_series` | Operating point | 3e-7 | 1e-6 |
@@ -67,6 +68,8 @@ largest deviation over every quantity and point the case checks;
 | `cv_1n4148` | Diode charge (AC) | 2e-4 | 1e-3 |
 | `cv_1n5819` | Diode charge (AC) | 2e-6 | 1e-3 |
 | `noise_bjt_ce` | Noise | 7e-7 | 1e-5 |
+| `noise_diode_rs` | Noise | 7e-7 | 1e-5 |
+| `noise_diode_total` | Noise | 1e-6 | 1e-5 |
 | `noise_partial_decade` | Noise | 2e-7 | 1e-6 |
 | `noise_rc_lowpass` | Noise | 2e-7 | 1e-6 |
 | `noise_rc_total` | Noise | 2e-7 | 1e-4 |
@@ -75,12 +78,13 @@ largest deviation over every quantity and point the case checks;
 | `tran_behavioural` | Transient | 0.022 % FS | 0.1 % FS |
 | `tran_bjt_switch` | Transient | 2.6 % FS | 3 % FS |
 | `tran_diode_recovery` | Transient | 0.15 % FS | 2 % FS |
-| `tran_exported_dc_motor` | Transient | 0.024 % FS | 0.1 % FS |
+| `tran_exported_dc_motor` | Transient | 0.025 % FS | 0.1 % FS |
 | `tran_flasher` | Transient | 3e-4 | 5e-3 |
 | `tran_halfwave` | Transient | 0.065 % FS | 0.1 % FS |
 | `tran_ic_op` | Transient | < 0.001 % FS | 0.1 % FS |
 | `tran_ic_uic` | Transient | < 0.001 % FS | 0.1 % FS |
 | `tran_op_start` | Transient | 0.0036 % FS | 0.1 % FS |
+| `tran_pulse_defaults` | Transient | < 0.001 % FS | 0.1 % FS |
 | `tran_rc_step` | Transient | 0.0048 % FS | 0.1 % FS |
 | `tran_rl_step` | Transient | 0.0048 % FS | 0.1 % FS |
 | `tran_rlc_ring` | Transient | < 0.001 % FS | 0.1 % FS |
