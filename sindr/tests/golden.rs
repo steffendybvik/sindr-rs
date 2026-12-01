@@ -1303,6 +1303,67 @@ fn noise_bjt_ce() {
     );
 }
 
+/// Level-1 MOSFET channel noise, `(8/3)·kT·gm`, through a common-source stage.
+#[test]
+fn noise_mosfet_cs() {
+    let result = noise(&parse("noise_mosfet_cs"), "vin", "d", 5, (10.0, 100e3));
+    check_noise(
+        "noise_mosfet_cs",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
+/// JFET channel noise, `(8/3)·kT·gm`, through a self-biased common-source stage.
+#[test]
+fn noise_jfet_cs() {
+    let result = noise(&parse("noise_jfet_cs"), "vin", "d", 5, (10.0, 100e3));
+    check_noise(
+        "noise_jfet_cs",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
+/// Base flicker noise `KF·Ib^AF/f` dominating the low end, its corner inside
+/// the sweep.
+#[test]
+fn noise_bjt_flicker() {
+    let result = noise(&parse("noise_bjt_flicker"), "vin", "c", 10, (1.0, 100e3));
+    check_noise(
+        "noise_bjt_flicker",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
+/// A Q ≈ 100 tank swept linearly through its 160 Hz-wide peak, where the
+/// density moves fastest between points.
+#[test]
+fn noise_rlc_highq() {
+    let config =
+        NoiseConfig::new("t", "vin", 15e3, 16.8e3, 201).with_spacing(FrequencySpacing::Linear);
+    let result =
+        solve_noise(&parse("noise_rlc_highq"), &config).unwrap_or_else(|e| panic!("noise: {e}"));
+    check_noise(
+        "noise_rlc_highq",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
 /// `.noise ... dec 10 1 50`: ngspice's noise sweep steps by 10^(1/10) from
 /// 1 Hz and stops at 10^1.6 ≈ 39.8 Hz, the last point not past 50 Hz, unlike
 /// `.ac` over the same band.
