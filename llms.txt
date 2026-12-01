@@ -39,7 +39,7 @@ Key facts for generating code:
 
 ## Examples
 
-- [Examples directory](https://github.com/steffendybvik/sindr-rs/tree/main/sindr/examples): one small program per capability (voltage divider, BJT amplifier, transient RC, Bode plot, transfer function, sensitivity, DC sweep, temperature sweep, initial voltages, schematic netlist import, SPICE netlist, Fourier and FFT)
+- [Examples directory](https://github.com/steffendybvik/sindr-rs/tree/main/sindr/examples): one small program per capability (voltage divider, BJT amplifier, transient RC, Bode plot, transfer function, sensitivity, DC sweep, temperature sweep, initial voltages, schematic netlist import, SPICE netlist, Fourier and FFT, firmware co-simulation)
 
 ## Optional
 
