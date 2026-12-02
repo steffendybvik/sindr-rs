@@ -1422,7 +1422,25 @@ With the default `serde` feature, `Circuit` and `SimulationResult` (and all nest
 }
 ```
 
-Fields with defaults (`bf`, `temperature`, `k`, `coil_resistance`, an SPDT switch's `position`, `v_pos`, `v_neg`, `parasitic_caps`) can be omitted from JSON and will take their defaults. A potentiometer's `position` is required.
+In JSON an element needs only its `id`, its terminals, its `kind` where it has one, and the values that define it: a resistance, a capacitance, a source's value, a gain, a regulator's set voltage, a transformer's `l1` and `l2`, a behavioural source's `output` and `expr`, and the `params` of a battery, crystal, ferrite bead or DC motor. Everything else takes a default that describes a typical part, documented on each field:
+
+| Field | Default |
+|---|---|
+| a junction device's `temperature` | 300.15 K (27 °C) |
+| a MOSFET's `params` | by `kind`: `MosfetParams::default()` for NMOS, `default_pmos()` for PMOS (`Mosfet::new` does the same in Rust) |
+| a JFET's `idss`, `vp` | 10 mA, −2 V (its sign follows `kind`) |
+| a BJT's `bf` | 100 |
+| a Zener's `vz` | 5.1 V |
+| an LED's `color` | `"red"` |
+| a switch's or pushbutton's `closed` | open |
+| a potentiometer's `position` | 0.5, mid-travel |
+| an SPDT switch's `position` | `A`, common to `nodes[1]` |
+| a photoresistor's `light_level` | 0.5, room light |
+| a relay's `coil_resistance`, `pickup_voltage` | 500 Ω, 9 V (a 12 V relay) |
+| a battery's `state_of_charge` | 1 (full) |
+| an op-amp's or comparator's rails | `v_pos`, `v_neg` as documented on each |
+| a transformer's `k` | 0.999 |
+| optional models, parasitics, waveforms | none |
 
 #### JSON Schema
 
@@ -6415,7 +6433,8 @@ pub struct Battery {
     pub nodes: [NodeId; 2],
     /// The cell's equivalent circuit.
     pub params: sindr_devices::battery::BatteryParams,
-    /// State of charge at the start, 0 (empty) to 1 (full).
+    /// State of charge at the start, 0 (empty) to 1 (full). Default 1.
+    #[cfg_attr(feature = "serde", serde(default = "full_charge"))]
     pub state_of_charge: f64,
 }
 ```
@@ -7045,7 +7064,8 @@ pub struct Led {
     /// Emission colour, any case: `"red"`, `"orange"`, `"amber"`,
     /// `"yellow"`, `"green"`, `"blue"` or `"white"`
     /// ([`led::COLORS`](sindr_devices::led::COLORS)); sets the forward
-    /// voltage drop. Any other name is red.
+    /// voltage drop. Any other name is red, and so is the default.
+    #[cfg_attr(feature = "serde", serde(default = "red"))]
     pub color: String,
     /// Junction temperature (K), positive and finite. Default 300.15 K.
     /// Sets IS (SPICE temperature scaling) and the thermal voltage kT/q.
@@ -7306,7 +7326,9 @@ pub struct Mosfet {
     pub nodes: [NodeId; 3], // [gate, drain, source]
     /// Channel type (NMOS or PMOS).
     pub kind: MosfetKind,
-    /// Model parameters (threshold voltage, transconductance, etc.).
+    /// Model parameters (threshold voltage, transconductance, etc.). Left
+    /// out of JSON, they are [`Mosfet::default_params`] for `kind`: a PMOS
+    /// gets a negative threshold, not the NMOS set.
     #[cfg_attr(feature = "serde", serde(default))]
     pub params: MosfetParams,
     /// Optional parasitic capacitances (Cgs, Cgd). None = no parasitic caps (default).
@@ -7328,6 +7350,17 @@ pub struct Mosfet {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub body_diode: Option<DiodeModel>,
+}
+
+impl Mosfet {
+    /// A MOSFET with `kind`'s [default parameters](Self::default_params),
+    /// no parasitic capacitances and no body diode.
+    pub fn new(id: impl Into<String>, [g, d, s]: [NodeId; 3], kind: MosfetKind) -> Self { … }
+
+    /// The parameters a MOSFET of `kind` defaults to: a small-signal
+    /// enhancement device, [`MosfetParams::default`] for NMOS (threshold
+    /// 0.7 V) and [`MosfetParams::default_pmos`] for PMOS (−0.7 V).
+    pub fn default_params(kind: MosfetKind) -> MosfetParams { … }
 }
 ```
 
@@ -7407,6 +7440,8 @@ pub struct Photoresistor {
     /// Terminals `[a, b]`.
     pub nodes: [NodeId; 2],
     /// Incident light level, 0.0 (dark, ~1 MΩ) to 1.0 (bright, ~1 kΩ).
+    /// Default 0.5, room light.
+    #[cfg_attr(feature = "serde", serde(default = "room_light"))]
     pub light_level: f64,
 }
 ```
@@ -7426,7 +7461,8 @@ pub struct Potentiometer {
     pub nodes: [NodeId; 3],
     /// End-to-end resistance (Ω).
     pub resistance: f64,
-    /// Wiper position, 0.0 (at top) to 1.0 (at bottom).
+    /// Wiper position, 0.0 (at top) to 1.0 (at bottom). Default 0.5, mid-travel.
+    #[cfg_attr(feature = "serde", serde(default = "mid_travel"))]
     pub position: f64,
 }
 ```
@@ -7444,6 +7480,8 @@ pub struct Pushbutton {
     /// Terminals `[a, b]`.
     pub nodes: [NodeId; 2],
     /// When true the button conducts (pressed); when false it is open.
+    /// Default open (not pressed).
+    #[cfg_attr(feature = "serde", serde(default))]
     pub closed: bool,
 }
 ```
@@ -7465,7 +7503,9 @@ pub struct Relay {
     /// Coil resistance (Ω). Default 500.
     #[cfg_attr(feature = "serde", serde(default = "default_relay_coil_resistance"))]
     pub coil_resistance: f64,
-    /// Coil voltage magnitude at which the contact closes (V).
+    /// Coil voltage magnitude at which the contact closes (V). Default 9,
+    /// 75 % of 12 V: with the default coil, a typical 12 V relay.
+    #[cfg_attr(feature = "serde", serde(default = "default_relay_pickup_voltage"))]
     pub pickup_voltage: f64,
     /// Coil inductance in Henry, in series with `coil_resistance` in
     /// transient. 0.0 = purely resistive coil.
@@ -7530,6 +7570,8 @@ pub struct Switch {
     /// Terminals `[a, b]`.
     pub nodes: [NodeId; 2],
     /// When true the switch conducts (closed); when false it is open.
+    /// Default open.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub closed: bool,
 }
 ```
@@ -7835,7 +7877,9 @@ pub struct ZenerDiode {
     pub id: String,
     /// Terminals `[anode, cathode]`.
     pub nodes: [NodeId; 2],
-    /// Reverse breakdown (Zener) voltage (V).
+    /// Reverse breakdown (Zener) voltage (V). Default 5.1, a common
+    /// small-signal Zener.
+    #[cfg_attr(feature = "serde", serde(default = "default_zener_vz"))]
     pub vz: f64,
     /// Junction temperature (K), positive and finite. Default 300.15 K.
     /// Sets IS (SPICE temperature scaling) and the thermal voltage kT/q.

@@ -24,6 +24,8 @@ pub struct Photoresistor {
     /// Terminals `[a, b]`.
     pub nodes: [NodeId; 2],
     /// Incident light level, 0.0 (dark, ~1 MΩ) to 1.0 (bright, ~1 kΩ).
+    /// Default 0.5, room light.
+    #[cfg_attr(feature = "serde", serde(default = "room_light"))]
     pub light_level: f64,
 }
 
@@ -72,4 +74,9 @@ impl Device for Photoresistor {
 /// Compute LDR (photoresistor) resistance from light level.
 pub(crate) fn ldr_resistance(light_level: f64) -> f64 {
     rs_ldr_resistance(light_level, &PhotoresistorParams::default())
+}
+
+#[cfg(feature = "serde")]
+fn room_light() -> f64 {
+    0.5
 }

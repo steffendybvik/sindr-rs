@@ -1209,7 +1209,25 @@ With the default `serde` feature, `Circuit` and `SimulationResult` (and all nest
 }
 ```
 
-Fields with defaults (`bf`, `temperature`, `k`, `coil_resistance`, an SPDT switch's `position`, `v_pos`, `v_neg`, `parasitic_caps`) can be omitted from JSON and will take their defaults. A potentiometer's `position` is required.
+In JSON an element needs only its `id`, its terminals, its `kind` where it has one, and the values that define it: a resistance, a capacitance, a source's value, a gain, a regulator's set voltage, a transformer's `l1` and `l2`, a behavioural source's `output` and `expr`, and the `params` of a battery, crystal, ferrite bead or DC motor. Everything else takes a default that describes a typical part, documented on each field:
+
+| Field | Default |
+|---|---|
+| a junction device's `temperature` | 300.15 K (27 °C) |
+| a MOSFET's `params` | by `kind`: `MosfetParams::default()` for NMOS, `default_pmos()` for PMOS (`Mosfet::new` does the same in Rust) |
+| a JFET's `idss`, `vp` | 10 mA, −2 V (its sign follows `kind`) |
+| a BJT's `bf` | 100 |
+| a Zener's `vz` | 5.1 V |
+| an LED's `color` | `"red"` |
+| a switch's or pushbutton's `closed` | open |
+| a potentiometer's `position` | 0.5, mid-travel |
+| an SPDT switch's `position` | `A`, common to `nodes[1]` |
+| a photoresistor's `light_level` | 0.5, room light |
+| a relay's `coil_resistance`, `pickup_voltage` | 500 Ω, 9 V (a 12 V relay) |
+| a battery's `state_of_charge` | 1 (full) |
+| an op-amp's or comparator's rails | `v_pos`, `v_neg` as documented on each |
+| a transformer's `k` | 0.999 |
+| optional models, parasitics, waveforms | none |
 
 ### JSON Schema
 
