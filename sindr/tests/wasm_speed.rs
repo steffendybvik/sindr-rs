@@ -15,7 +15,10 @@
 
 use sindr::ac_analysis::{solve_ac, AcConfig};
 use sindr::spice::parse_str;
-use sindr::{solve_circuit, solve_transient, Circuit, TransientConfig, TransientSession};
+use sindr::{
+    solve_circuit, solve_op, solve_transient, Circuit, CircuitElement, OpSession, TransientConfig,
+    TransientSession,
+};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test_case;
@@ -101,6 +104,25 @@ fn speed() {
     assert!(op.node_voltages["n1"] > 0.5);
     time("operating_point/100_parts", || {
         solve_circuit(&ladder).unwrap();
+    });
+
+    // The same board after one resistor changes, as a live editor sends
+    // it: cold, and in an OpSession that starts from the last answer.
+    let mut edited = ladder.clone();
+    let mut nudge = |k: &mut f64| {
+        *k = if *k == 1.0 { 1.2 } else { 1.0 };
+        if let CircuitElement::Resistor(r) = &mut edited.components[1] {
+            r.resistance = 1e3 * *k;
+        }
+        edited.clone()
+    };
+    let mut k = 1.0;
+    time("operating_point/100_parts_one_change_cold", || {
+        solve_op(&nudge(&mut k)).unwrap();
+    });
+    let mut op = OpSession::new();
+    time("operating_point/100_parts_one_change_session", || {
+        op.solve(&nudge(&mut k)).unwrap();
     });
 
     let rect = rectifier();

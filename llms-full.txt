@@ -107,6 +107,7 @@ Medians on an Apple M1 Pro, release build, one thread ([details](./sindr/README.
 | Circuit | Time |
 |---|---:|
 | Operating point, 100 diodes and resistors | 0.31 ms |
+| Same, re-solved after one resistor changes (`OpSession`) | 0.09 ms |
 | Transient, 100-stage RC ladder, 200 steps | 6.6 ms |
 | Half-wave rectifier, five 50 Hz cycles (5 000 steps) | 8 ms |
 
@@ -1388,7 +1389,7 @@ Medians from `cargo bench -p sindr --bench transient --bench newton` on an Apple
 | DC, cascaded BJT common-emitter stages (devices) | 0.15 ms | 1.4 ms | 14 ms |
 | Transient, RC ladder over 200 steps (stages) | 0.74 ms | 6.6 ms | 66 ms |
 
-A 50 Hz half-wave rectifier with a filter cap over five cycles (5 000 steps) takes 8 ms. A transient session a microcontroller drives for 10 s, writing a pin and reading the filtered output every millisecond (10 000 updates, 130 000 steps at a 100 µs `tstep`), takes 80 ms. The cascaded BJT row grows about linearly: the shared supply rail is substituted out before the sparse factorisation, so it doesn't fill the LU in. `benches/mna_solve.rs` has the raw dense and sparse solve times up to 10 000 nodes (`--features internals`).
+A 50 Hz half-wave rectifier with a filter cap over five cycles (5 000 steps) takes 8 ms. A transient session a microcontroller drives for 10 s, writing a pin and reading the filtered output every millisecond (10 000 updates, 130 000 steps at a 100 µs `tstep`), takes 80 ms. Behind a live editor that resends the whole circuit on each edit, an `OpSession` re-solves the 100-part diode chain after one resistor changes in 78 µs against 154 µs cold (`op_resolve` in `benches/analyses.rs`): it keeps the node map when the wiring is the same, checks only the values, and starts Newton from the last answer. The cascaded BJT row grows about linearly: the shared supply rail is substituted out before the sparse factorisation, so it doesn't fill the LU in. `benches/mna_solve.rs` has the raw dense and sparse solve times up to 10 000 nodes (`--features internals`).
 
 Pull requests run these benchmarks against their base on the same runner, and CI fails if any case is more than 25 % slower.
 
@@ -1399,6 +1400,8 @@ The same solves built for `wasm32-unknown-unknown` (release) take 1.3–1.8× as
 | Case | Native | Chrome 157 | Ratio | Node 24 | Ratio |
 |---|---:|---:|---:|---:|---:|
 | Operating point, 50 resistors and 50 diodes | 0.30 ms | 0.55 ms | 1.8× | 0.54 ms | 1.8× |
+| Same, one resistor changed, cold `solve_op` | 0.33 ms | — | — | 0.62 ms | 1.9× |
+| Same, one resistor changed, `OpSession` | 0.09 ms | — | — | 0.16 ms | 1.8× |
 | Transient, the rectifier over 5 000 steps | 5.3 ms | 8.5 ms | 1.6× | 9.5 ms | 1.8× |
 | AC, 100 RC stages at 100 frequencies | 5.1 ms | 6.4 ms | 1.3× | 6.4 ms | 1.3× |
 | Transient session, a pin written every 1 ms for 10 s (130 000 steps) | 73 ms | — | — | 134 ms | 1.8× |
@@ -3362,6 +3365,84 @@ pub struct NoiseResult {
 /// ```
 ///
 pub fn solve_noise(circuit: &Circuit, config: &NoiseConfig) -> Result<NoiseResult, SimError> { … }
+```
+
+## `sindr/src/analysis/op_session.rs`
+
+Operating points re-solved after a value change.
+
+A live editor sends the whole circuit again each time the user drags a
+potentiometer or retypes a resistor. An [`OpSession`] remembers the last
+circuit's wiring and answer: when the next one has the same parts on the
+same nodes, it checks only the values, keeps the node map, and starts
+Newton–Raphson from the last answer. A changed wiring (a part added,
+removed or moved) is solved cold, as [`solve_op`](crate::solve_op).
+
+The matrix's sparsity pattern and symbolic LU are already kept between
+solves on a thread with the same pattern, session or not.
+
+```
+use sindr::{Circuit, CircuitElement, OpSession};
+use sindr::element::{Diode, Resistor, VoltageSource};
+
+let mut circuit = Circuit::new("0", vec![
+    CircuitElement::VoltageSource(VoltageSource {
+        id: "V1".into(), nodes: ["in".into(), "0".into()], voltage: 5.0, waveform: None,
+    }),
+    CircuitElement::Resistor(Resistor {
+        id: "R1".into(), nodes: ["in".into(), "a".into()], resistance: 1e3,
+    }),
+    CircuitElement::Diode(Diode {
+        id: "D1".into(), nodes: ["a".into(), "0".into()], temperature: 300.15, model: None,
+    }),
+]);
+let mut op = OpSession::new();
+let before = op.solve(&circuit)?.voltage("a").unwrap();
+
+// The user turns R1 up: same wiring, so a warm re-solve.
+if let CircuitElement::Resistor(r) = &mut circuit.components[1] {
+    r.resistance = 10e3;
+}
+let after = op.solve(&circuit)?.voltage("a").unwrap();
+assert!(after < before);
+assert!((after - sindr::solve_op(&circuit)?.voltage("a").unwrap()).abs() < 1e-9);
+```
+
+```rust
+/// Operating points of one circuit as its values change: each
+/// [`solve`](Self::solve) after the first reuses what the last one set up,
+/// when the wiring is the same.
+///
+/// The answer is [`solve_op`](crate::solve_op)'s, to within the solver's
+/// tolerances. A circuit with more than one operating point (a latch, a
+/// Schmitt trigger) stays on the one it was on, as a DC sweep does, where a
+/// cold solve may land on another.
+pub struct OpSession {
+    options: SolverOptions,
+    last: Option<Last>,
+}
+
+impl OpSession {
+    /// A session with the default [`SolverOptions`].
+    pub fn new() -> Self { … }
+
+    /// A session solving with `options`. Their nodeset seeds the first
+    /// solve and every one after a wiring change.
+    ///
+    /// # Errors
+    ///
+    /// As [`SolverOptions::validate`].
+    pub fn with_options(options: SolverOptions) -> Result<Self, SimError> { … }
+
+    /// The operating point of `circuit`, as [`solve_op`](crate::solve_op).
+    ///
+    /// # Errors
+    ///
+    /// As [`solve_op`](crate::solve_op). A warm start that fails is tried
+    /// again cold before an error is returned. After an error the next
+    /// solve is cold.
+    pub fn solve(&mut self, circuit: &Circuit) -> Result<SimulationResult, SimError> { … }
+}
 ```
 
 ## `sindr/src/analysis/pole_zero.rs`
@@ -10044,6 +10125,7 @@ hierarchy is [`SimError::Design`].
 |---|---|---|
 | Operating point (linear or nonlinear DC) | [`solve_op`], [`solve_circuit`] | Newton–Raphson for nonlinear devices. [`solve_op`] is SPICE's `.op` (C open, L shorted, sources at t = 0); [`solve_circuit`] runs a transient when the circuit has C, L or waveforms |
 | Transient | [`solve_transient`] | Gear-2 (default), trapezoidal or backward Euler ([`IntegrationMethod`]), steps up to the [`TransientConfig`]'s `tstep`, shortened by truncation-error control and landing on waveform breakpoints. [`solve_circuit`] also takes this path when the circuit has C, L or waveform sources, choosing 5 τ and τ/50 itself. [`solve_transient_with_progress`] calls a hook after each step, which can stop the run with [`Flow::Stop`] |
+| Operating-point session | [`OpSession`] | [`solve_op`] re-solved as a circuit's values change, for a live editor: the same wiring keeps its node map and starts Newton–Raphson from the last answer (2–4× faster on a 100-part board); a changed wiring is solved cold |
 | Transient session | [`TransientSession`] | A transient held open between calls, its stepping modelled on FMI 3.0 co-simulation (not an FMI implementation): `advance_to` a time, `set_source` and `set_param` there, and `run_until` an [`Event`] (a node crossing a level). For a circuit paired with firmware, a user or a changing environment |
 | AC small-signal | [`ac_analysis::solve_ac`] | Needs an [`ac_analysis::AcConfig`]. [`solve_circuit`] **never** runs AC |
 | Transfer function (`.tf`) | [`solve_tf`] | DC small-signal gain, input and output resistance at the operating point. Input: a voltage or current source; output: a node voltage or a voltage source's current ([`TfOutput`]) |
@@ -10329,6 +10411,8 @@ pub use loop_gain::{solve_loop_gain, LoopGainConfig, LoopGainPoint, LoopGainResu
 pub use measure::{check_specs, Measure, Measurement, Spec, SpecReport};
 
 pub use noise::{solve_noise, NoiseConfig, NoiseResult};
+
+pub use op_session::OpSession;
 
 pub use pole_zero::{solve_pz, PzConfig, PzFind, PzResult, PzTransfer};
 

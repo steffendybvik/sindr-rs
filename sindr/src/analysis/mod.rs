@@ -7,6 +7,7 @@ pub mod fourier;
 pub mod loop_gain;
 pub mod measure;
 pub mod noise;
+pub mod op_session;
 pub mod pole_zero;
 pub mod sensitivity;
 pub mod session;
