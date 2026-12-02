@@ -145,6 +145,16 @@ pub enum ExportError {
 /// ```
 ///
 pub fn to_netlist(circuit: &Circuit, title: &str) -> Result<String, ExportError> {
+    // Block parameters are evaluated per instance, so a `.subckt` holds no
+    // one set of values: write the flat circuit, with each instance's own.
+    let parameterised = circuit.blocks.values().any(|b| {
+        !b.params.is_empty()
+            || !b.bindings.is_empty()
+            || b.variants.values().any(|v| !v.bindings.is_empty())
+    });
+    if parameterised {
+        return to_netlist(&circuit.flatten()?, title);
+    }
     circuit.flattened()?;
     let mut deck = Deck::new(&circuit.ground_node, &circuit.blocks);
     let mut lines = Vec::new();

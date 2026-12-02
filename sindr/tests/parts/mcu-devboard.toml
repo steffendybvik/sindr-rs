@@ -7,7 +7,7 @@ description = "MCU dev board: USB 5 V in, LDO, two GPIOs broken out"
 pins = ["VBUS", "VDD", "GND", "GPIO0", "GPIO1"]
 
 [params]
-vdd = { default = 3.3, range = [1.8, 3.6], unit = "V" }
+vdd = { default = 3.3, min = 1.8, max = 3.6, unit = "V" }
 
 [[instances]]
 id = "XLDO"

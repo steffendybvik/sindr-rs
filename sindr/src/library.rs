@@ -15,7 +15,7 @@
 //! ratings = { power = 0.1 }
 //!
 //! [params]
-//! r = { default = 10e3, range = [0, inf], unit = "ohm" }
+//! r = { default = 10e3, min = 1e-3, unit = "ohm" }
 //!
 //! [[body]]                  # or [variants.<name>] each with a body
 //! type = "resistor"
@@ -24,52 +24,47 @@
 //! resistance = "{r}"        # read per instance when flattened
 //! ```
 //!
-//! Elements are written as in sindr's JSON. Any field may be `"{expr}"`,
-//! an expression of the block's parameters: it becomes a
-//! [`Binding`], and the element holds the value at
-//! the defaults until an instance is flattened. Unknown keys in the file's
-//! own tables are errors, since they are usually typos; free part data goes
-//! in `fields`.
+//! # The rules
+//!
+//! - Elements are written as in sindr's JSON. Any number field may be
+//!   `"{expr}"`, an expression of the block's parameters: it becomes a
+//!   [`Binding`], and the element holds the value at the defaults until an
+//!   instance is flattened. A string that really starts with `{` is written
+//!   `"{{…"`. Expressions inside arrays aren't read.
+//! - An element key the element doesn't have is an error, as is an unknown
+//!   key in the file's own tables, since both are usually typos. Keys
+//!   starting with `x-` are kept for other tools and ignored. A file of a
+//!   newer minor version than [`FORMAT`] may have keys this sindr doesn't
+//!   know; they are ignored.
+//! - Parameter names are identifiers, not `pi` or `time`, and unique
+//!   without regard to case. Defaults are finite and inside their range.
+//! - A variant may carry `provenance = { source = "fitted", verified =
+//!   "golden", note = "…" }`: see [`Provenance`].
 //!
 //! Load files into a [`Library`], later ones replacing earlier ones of the
 //! same name (a project's own parts over a shared set), then
 //! [`Circuit::place`] an instance: the block, and any it places, are copied
 //! into the circuit, which then stands on its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::circuit::{Circuit, CircuitElement};
-use crate::design::{Binding, Block, Instance, Param, Part, Ratings, Thermal, Variant};
+use crate::design::{
+    check_params, eval_param, Binding, Block, BlockParam, Instance, ParamValue, Part, Provenance,
+    Ratings, Thermal, Variant,
+};
 
-/// The format versions [`Library::load_str`] reads.
-pub const FORMAT_MAJOR: u32 = 1;
+/// The newest file format this sindr reads: files of the same major
+/// version load, a newer minor one with its unknown keys ignored.
+pub const FORMAT: &str = "1.0";
 
 /// Blocks loaded from part and module files, by name.
 #[derive(Debug, Clone, Default)]
 pub struct Library {
     blocks: BTreeMap<String, Block>,
-    provenance: BTreeMap<String, BTreeMap<String, Provenance>>,
-}
-
-/// Where a variant's model came from, as its file says.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct Provenance {
-    /// `generic`, `datasheet`, `fitted`, `vendor` or `measured`.
-    pub source: String,
-    /// `none`, `golden` (checked against ngspice) or `measured`.
-    #[serde(default = "unverified")]
-    pub verified: String,
-    /// What the model was fitted to, or anything else worth knowing.
-    #[serde(default)]
-    pub note: Option<String>,
-}
-
-fn unverified() -> String {
-    "none".into()
 }
 
 /// Why a file didn't load or an instance couldn't be placed.
@@ -80,7 +75,7 @@ pub enum LibraryError {
     #[error("{0}")]
     Syntax(String),
     /// A format version this sindr doesn't read.
-    #[error("format `{0}`: this sindr reads format {FORMAT_MAJOR}.x")]
+    #[error("format `{0}`: this sindr reads format {FORMAT} and older 1.x")]
     Format(String),
     /// The file's content doesn't make a block.
     #[error("`{name}`: {reason}")]
@@ -90,19 +85,38 @@ pub enum LibraryError {
         /// Why.
         reason: String,
     },
+    /// A file or directory couldn't be read.
+    #[error("{path}: {message}")]
+    Io {
+        /// The path.
+        path: PathBuf,
+        /// The system's error.
+        message: String,
+    },
+    /// A file in [`Library::load_dir`] didn't load.
+    #[error("{path}: {error}")]
+    File {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        error: Box<LibraryError>,
+    },
     /// [`Circuit::place`] names a block the library doesn't have.
     #[error("no part or module named `{0}`")]
     Unknown(String),
+    /// [`Circuit::place`] would copy a block over a different one of the
+    /// same name already in the circuit.
+    #[error("the circuit already has a different block named `{0}`")]
+    Conflict(String),
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct File {
     format: String,
     part: Option<Header>,
     module: Option<Header>,
     #[serde(default)]
-    params: BTreeMap<String, ParamFile>,
+    params: BTreeMap<String, BlockParam>,
     #[serde(default)]
     body: Vec<toml::Value>,
     #[serde(default)]
@@ -111,10 +125,11 @@ struct File {
     parts: BTreeMap<String, Part>,
     #[serde(default)]
     variants: BTreeMap<String, VariantFile>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Header {
     name: String,
     pins: Vec<String>,
@@ -134,22 +149,11 @@ struct Header {
     ratings: Ratings,
     #[serde(default)]
     thermal: Option<Thermal>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ParamFile {
-    default: f64,
-    #[serde(default)]
-    range: Option<[f64; 2]>,
-    #[serde(default, rename = "final")]
-    fixed: bool,
-    #[serde(default)]
-    unit: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct VariantFile {
     #[serde(default)]
     provenance: Option<Provenance>,
@@ -159,6 +163,8 @@ struct VariantFile {
     instances: Vec<InstanceFile>,
     #[serde(default)]
     parts: BTreeMap<String, Part>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -175,11 +181,19 @@ struct InstanceFile {
 
 /// A body read from a file: elements, with the fields that were
 /// expressions as bindings.
+#[derive(Default)]
 struct Body {
     components: Vec<CircuitElement>,
     instances: Vec<Instance>,
     parts: BTreeMap<String, Part>,
     bindings: Vec<Binding>,
+    provenance: Option<Provenance>,
+}
+
+/// `(major, minor)` of a `"major.minor"` version.
+fn version(text: &str) -> Option<(u32, u32)> {
+    let (major, minor) = text.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
 impl Library {
@@ -194,19 +208,20 @@ impl Library {
     /// # Errors
     ///
     /// [`LibraryError`] for text that isn't a part or module file, an
-    /// unknown format version, or content that doesn't make a block: an
-    /// element that doesn't read, a binding naming no parameter, a variant
-    /// with a body and no pins in common.
+    /// unknown format version, an unknown key (a typo), or content that
+    /// doesn't make a block: an element that doesn't read, an expression
+    /// naming no parameter or with no finite value, a bad parameter
+    /// declaration, a default variant that isn't one.
     pub fn load_str(&mut self, text: &str) -> Result<String, LibraryError> {
         let file: File = toml::from_str(text).map_err(|e| LibraryError::Syntax(e.to_string()))?;
-        let major = file
-            .format
-            .split('.')
-            .next()
-            .and_then(|m| m.parse::<u32>().ok());
-        if major != Some(FORMAT_MAJOR) {
+        let ours = version(FORMAT).unwrap_or((1, 0));
+        let theirs =
+            version(&file.format).ok_or_else(|| LibraryError::Format(file.format.clone()))?;
+        if theirs.0 != ours.0 {
             return Err(LibraryError::Format(file.format));
         }
+        // A newer minor version may add keys; ours must all be known.
+        let strict = theirs.1 <= ours.1;
         let (header, is_part) = match (file.part, file.module) {
             (Some(h), None) => (h, true),
             (None, Some(h)) => (h, false),
@@ -221,42 +236,38 @@ impl Library {
             name: name.clone(),
             reason,
         };
+        if strict {
+            known_keys("the file", &file.extra).map_err(invalid)?;
+            known_keys("[part]", &header.extra).map_err(invalid)?;
+        }
 
-        let params: BTreeMap<String, Param> = file
+        let probe = Block {
+            params: file.params.clone(),
+            ..Block::default()
+        };
+        check_params(&name, &probe).map_err(|e| invalid(e.to_string()))?;
+        let defaults: HashMap<String, f64> = file
             .params
-            .into_iter()
-            .map(|(k, p)| {
-                let mut param = Param::new(p.default);
-                if let Some([min, max]) = p.range {
-                    param = param.with_range(min, max);
-                }
-                if p.fixed {
-                    param = param.fixed();
-                }
-                param.unit = p.unit;
-                (k, param)
-            })
-            .collect();
-        let defaults: std::collections::HashMap<String, f64> = params
             .iter()
             .map(|(k, p)| (k.to_ascii_lowercase(), p.default))
             .collect();
 
         let mut own =
-            read_body(file.body, file.instances, file.parts, &defaults).map_err(invalid)?;
+            read_body(file.body, file.instances, file.parts, &defaults, strict).map_err(invalid)?;
         let mut variants = BTreeMap::new();
-        let mut provenance = BTreeMap::new();
         for (vname, v) in file.variants {
-            if let Some(p) = v.provenance {
-                provenance.insert(vname.clone(), p);
+            if strict {
+                known_keys(&format!("variant `{vname}`"), &v.extra).map_err(invalid)?;
             }
-            let body = read_body(v.body, v.instances, v.parts, &defaults)
+            let mut body = read_body(v.body, v.instances, v.parts, &defaults, strict)
                 .map_err(|e| invalid(format!("variant `{vname}`: {e}")))?;
+            body.provenance = v.provenance;
             variants.insert(vname, body);
         }
 
         // A block's own body is one of its variants. A file with only
-        // [variants] makes its default (or first) the block's own.
+        // [variants] makes its default (or first) the block's own, keeping
+        // the file's top-level [parts].
         let mut base_variant = None;
         if own.components.is_empty() && own.instances.is_empty() {
             let pick = header
@@ -264,9 +275,12 @@ impl Library {
                 .clone()
                 .filter(|d| variants.contains_key(d))
                 .or_else(|| variants.keys().next().cloned());
-            if let Some((name, body)) = pick.and_then(|p| variants.remove_entry(&p)) {
+            if let Some((vname, mut body)) = pick.and_then(|p| variants.remove_entry(&p)) {
+                for (id, part) in std::mem::take(&mut own.parts) {
+                    body.parts.entry(id).or_insert(part);
+                }
                 own = body;
-                base_variant = Some(name);
+                base_variant = Some(vname);
             }
         }
         if let Some(d) = &header.default_variant {
@@ -293,9 +307,10 @@ impl Library {
             instances: own.instances,
             parts: own.parts,
             bindings: own.bindings,
+            provenance: own.provenance,
             base_variant,
             default_variant: header.default_variant,
-            params,
+            params: file.params,
             variants: variants
                 .into_iter()
                 .map(|(k, b)| {
@@ -307,6 +322,7 @@ impl Library {
                             instances: b.instances,
                             parts: b.parts,
                             bindings: b.bindings,
+                            provenance: b.provenance,
                         },
                     )
                 })
@@ -322,30 +338,29 @@ impl Library {
             }),
         };
         self.blocks.insert(name.clone(), block);
-        self.provenance.insert(name.clone(), provenance);
         Ok(name)
     }
 
-    /// Loads every `.toml` file under `dir` (recursively, in path order).
+    /// Loads every `.toml` file under `dir` (recursively, in path order,
+    /// not following symlinked directories), and gives their names.
     ///
     /// # Errors
     ///
-    /// As [`load_str`](Self::load_str), naming the file, or a directory or
-    /// file that can't be read.
-    pub fn load_dir(
-        &mut self,
-        dir: impl AsRef<std::path::Path>,
-    ) -> Result<Vec<String>, LibraryError> {
+    /// [`LibraryError::Io`] for a directory or file that can't be read, and
+    /// [`LibraryError::File`] naming the file for one that doesn't load.
+    pub fn load_dir(&mut self, dir: impl AsRef<Path>) -> Result<Vec<String>, LibraryError> {
         let mut files = Vec::new();
-        collect_toml(dir.as_ref(), &mut files).map_err(|e| LibraryError::Syntax(e.to_string()))?;
+        collect_toml(dir.as_ref(), &mut files)?;
         files.sort();
         let mut names = Vec::new();
         for path in files {
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| LibraryError::Syntax(e.to_string()))?;
-            let name = self.load_str(&text).map_err(|e| match e {
-                LibraryError::Syntax(m) => LibraryError::Syntax(format!("{}: {m}", path.display())),
-                other => other,
+            let text = std::fs::read_to_string(&path).map_err(|e| LibraryError::Io {
+                path: path.clone(),
+                message: e.to_string(),
+            })?;
+            let name = self.load_str(&text).map_err(|error| LibraryError::File {
+                path: path.clone(),
+                error: Box::new(error),
             })?;
             names.push(name);
         }
@@ -362,16 +377,31 @@ impl Library {
         self.blocks.keys().map(String::as_str)
     }
 
-    /// Where `name`'s variant `variant` came from, when its file says.
+    /// Where `name`'s variant `variant` (its own body included) came
+    /// from, when its file says.
     pub fn provenance(&self, name: &str, variant: &str) -> Option<&Provenance> {
-        self.provenance.get(name)?.get(variant)
+        self.blocks.get(name)?.variant(variant)?.provenance
     }
 }
 
-fn collect_toml(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
+fn known_keys(what: &str, extra: &BTreeMap<String, toml::Value>) -> Result<(), String> {
+    match extra.keys().find(|k| !k.starts_with("x-")) {
+        Some(key) => Err(format!("{what} has no key `{key}`")),
+        None => Ok(()),
+    }
+}
+
+fn collect_toml(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), LibraryError> {
+    let io = |path: &Path, e: std::io::Error| LibraryError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    };
+    for entry in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
+        let entry = entry.map_err(|e| io(dir, e))?;
+        let path = entry.path();
+        // Not following links keeps a link back up the tree from looping.
+        let kind = entry.file_type().map_err(|e| io(&path, e))?;
+        if kind.is_dir() {
             collect_toml(&path, out)?;
         } else if path.extension().is_some_and(|e| e == "toml") {
             out.push(path);
@@ -384,13 +414,12 @@ fn read_body(
     elements: Vec<toml::Value>,
     instances: Vec<InstanceFile>,
     parts: BTreeMap<String, Part>,
-    defaults: &std::collections::HashMap<String, f64>,
+    defaults: &HashMap<String, f64>,
+    strict: bool,
 ) -> Result<Body, String> {
     let mut body = Body {
-        components: Vec::new(),
-        instances: Vec::new(),
         parts,
-        bindings: Vec::new(),
+        ..Body::default()
     };
     for mut value in elements {
         let id = value
@@ -398,111 +427,167 @@ fn read_body(
             .and_then(toml::Value::as_str)
             .ok_or("an element without an `id`")?
             .to_string();
+        let at = |e: String| format!("element `{id}`: {e}");
         let mut found = Vec::new();
-        take_expressions(&mut value, "", &mut found);
+        take_expressions(&mut value, &mut Vec::new(), &mut found).map_err(at)?;
         for (field, expr) in found {
-            let at_defaults =
-                eval_default(&expr, defaults).map_err(|e| format!("{id}.{field}: {e}"))?;
+            let at_defaults = eval_param(&expr, defaults)
+                .map_err(|e| at(format!("`{}`: {e}", field.join("."))))?;
             set_path(&mut value, &field, at_defaults);
-            body.bindings.push(Binding::new(id.clone(), field, expr));
+            body.bindings
+                .push(Binding::new(id.clone(), field.join("."), expr));
         }
+        let written = value.clone();
         let element: CircuitElement = value
             .try_into()
-            .map_err(|e: toml::de::Error| format!("element `{id}`: {}", e.message()))?;
+            .map_err(|e: toml::de::Error| at(e.message().to_string()))?;
+        if strict {
+            let back = serde_json::to_value(&element).map_err(|e| at(e.to_string()))?;
+            unknown_field(&written, &back, &mut Vec::new()).map_err(at)?;
+        }
         body.components.push(element);
     }
     for i in instances {
         let mut instance = Instance::new(i.id, i.block, i.nodes);
         instance.variant = i.variant;
         for (k, v) in i.params {
-            let expr = match v {
-                toml::Value::Float(x) => x.to_string(),
-                toml::Value::Integer(x) => x.to_string(),
-                toml::Value::String(s) => s,
+            let given = match v {
+                toml::Value::Float(x) => ParamValue::Number(x),
+                toml::Value::Integer(x) => ParamValue::Number(x as f64),
+                toml::Value::String(s) => ParamValue::Expr(s),
                 other => {
                     return Err(format!(
-                        "parameter `{k}` is {other:?}, not a number or \"{{expr}}\""
+                        "instance `{}` parameter `{k}` is a {}, not a number or an expression",
+                        instance.id,
+                        other.type_str()
                     ))
                 }
             };
-            instance.params.insert(k, expr);
+            instance.params.insert(k, given);
         }
         body.instances.push(instance);
     }
     Ok(body)
 }
 
-/// Moves every `"{…}"` string under `value` into `out` as (dotted field,
-/// expression).
-fn take_expressions(value: &mut toml::Value, at: &str, out: &mut Vec<(String, String)>) {
+/// A key written under an element that its read-back form doesn't have:
+/// a field the element doesn't know.
+fn unknown_field(
+    written: &toml::Value,
+    back: &serde_json::Value,
+    at: &mut Vec<String>,
+) -> Result<(), String> {
+    let toml::Value::Table(table) = written else {
+        return Ok(());
+    };
+    for (k, v) in table {
+        if k.starts_with("x-") {
+            continue;
+        }
+        at.push(k.clone());
+        match back.get(k) {
+            Some(inner) => unknown_field(v, inner, at)?,
+            None => return Err(format!("has no field `{}`", at.join("."))),
+        }
+        at.pop();
+    }
+    Ok(())
+}
+
+fn is_expression(s: &str) -> bool {
+    let s = s.trim();
+    s.starts_with('{') && !s.starts_with("{{") && s.ends_with('}')
+}
+
+/// Moves every `"{…}"` string under `value` into `out` as (field path,
+/// expression), and unescapes `"{{…"` to `"{…"`.
+fn take_expressions(
+    value: &mut toml::Value,
+    at: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, String)>,
+) -> Result<(), String> {
     match value {
-        toml::Value::String(s)
-            if s.trim_start().starts_with('{') && s.trim_end().ends_with('}') =>
-        {
-            out.push((at.to_string(), s.clone()));
+        toml::Value::String(s) if is_expression(s) => {
+            if at.iter().any(|k| k.contains('.')) {
+                return Err(format!(
+                    "`{}` can't hold an expression: its key has a `.`",
+                    at.join(".")
+                ));
+            }
+            out.push((at.clone(), s.clone()));
+        }
+        toml::Value::String(s) if s.trim_start().starts_with("{{") => {
+            *s = s.replacen("{{", "{", 1);
         }
         toml::Value::Table(table) => {
             for (k, v) in table.iter_mut() {
-                let path = if at.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{at}.{k}")
-                };
-                take_expressions(v, &path, out);
+                at.push(k.clone());
+                take_expressions(v, at, out)?;
+                at.pop();
             }
+        }
+        toml::Value::Array(items)
+            if items
+                .iter()
+                .any(|v| matches!(v, toml::Value::String(s) if is_expression(s))) =>
+        {
+            return Err(format!(
+                "`{}` holds an expression in a list, which isn't read",
+                at.join(".")
+            ));
         }
         _ => {}
     }
+    Ok(())
 }
 
-fn set_path(value: &mut toml::Value, field: &str, x: f64) {
-    let mut slot = value;
-    for segment in field.split('.') {
-        slot = &mut slot[segment];
+fn set_path(value: &mut toml::Value, field: &[String], x: f64) {
+    let mut slot = Some(value);
+    for segment in field {
+        slot = slot.and_then(|v| v.get_mut(segment.as_str()));
     }
-    *slot = toml::Value::Float(x);
-}
-
-fn eval_default(
-    expr: &str,
-    defaults: &std::collections::HashMap<String, f64>,
-) -> Result<f64, String> {
-    let text = expr.trim();
-    let text = text
-        .strip_prefix('{')
-        .and_then(|t| t.strip_suffix('}'))
-        .unwrap_or(text);
-    let parsed = crate::expression::Expression::parse_with(text, &|n| defaults.get(n).copied())
-        .map_err(|e| e.to_string())?;
-    if !parsed.variables().is_empty() {
-        return Err(format!("`{text}` reads a voltage, current or time"));
+    if let Some(slot) = slot {
+        *slot = toml::Value::Float(x);
     }
-    Ok(parsed.evaluate(&[]))
 }
 
 impl Circuit {
     /// Places `instance` of a block from `library`: copies the block, and
     /// every block its variants place, into [`blocks`](Circuit::blocks),
     /// and adds the instance. The circuit then needs no library to solve.
+    /// A block the circuit already has, the same as the library's, is kept.
     ///
     /// # Errors
     ///
     /// [`LibraryError::Unknown`] for a block the library doesn't have, here
-    /// or anywhere inside.
+    /// or anywhere inside, and [`LibraryError::Conflict`] for one the
+    /// circuit already has with different content. Either way the circuit
+    /// is left as it was.
     pub fn place(&mut self, library: &Library, instance: Instance) -> Result<(), LibraryError> {
+        let mut needed: BTreeMap<String, &Block> = BTreeMap::new();
         let mut todo = vec![instance.block.clone()];
         while let Some(name) = todo.pop() {
-            if self.blocks.contains_key(&name) {
+            if needed.contains_key(&name) {
                 continue;
             }
             let block = library
                 .get(&name)
                 .ok_or_else(|| LibraryError::Unknown(name.clone()))?;
+            if self
+                .blocks
+                .get(&name)
+                .is_some_and(|existing| existing != block)
+            {
+                return Err(LibraryError::Conflict(name));
+            }
             todo.extend(block.instances.iter().map(|i| i.block.clone()));
             for v in block.variants.values() {
                 todo.extend(v.instances.iter().map(|i| i.block.clone()));
             }
-            self.blocks.insert(name, block.clone());
+            needed.insert(name, block);
+        }
+        for (name, block) in needed {
+            self.blocks.entry(name).or_insert_with(|| block.clone());
         }
         self.instances.push(instance);
         Ok(())
