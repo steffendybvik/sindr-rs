@@ -42,6 +42,7 @@ sindr-rs/
 │   │   │   └── thermal.rs          # self-heating: DC balance iteration, transient thermal RC
 │   │   ├── analysis/               # the analyses, each re-exported as sindr::<module>:
 │   │   │   ├── solver.rs           # SolverOptions and Solver (.options, .nodeset)
+│   │   │   ├── op_session.rs       # OpSession: re-solve the operating point after a value change
 │   │   │   ├── session.rs          # TransientSession: step a transient, change inputs, stop on events
 │   │   │   ├── ac_analysis.rs      # small-signal AC (and the linearised system .tf reuses)
 │   │   │   ├── noise.rs            # .noise: thermal, shot and flicker noise

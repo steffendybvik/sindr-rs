@@ -100,6 +100,7 @@ Medians on an Apple M1 Pro, release build, one thread ([details](./sindr/README.
 | Circuit | Time |
 |---|---:|
 | Operating point, 100 diodes and resistors | 0.31 ms |
+| Same, re-solved after one resistor changes (`OpSession`) | 0.09 ms |
 | Transient, 100-stage RC ladder, 200 steps | 6.6 ms |
 | Half-wave rectifier, five 50 Hz cycles (5 000 steps) | 8 ms |
 
