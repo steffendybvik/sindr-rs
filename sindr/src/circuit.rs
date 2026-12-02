@@ -442,6 +442,18 @@ macro_rules! circuit_elements {
         )*
 
         impl CircuitElement {
+            /// Every variant's name, in declaration order.
+            #[cfg(test)]
+            pub(crate) const KINDS: &'static [&'static str] = &[$(stringify!($variant)),*];
+
+            /// The variant's name, as in [`Self::KINDS`].
+            #[cfg(test)]
+            pub(crate) fn kind(&self) -> &'static str {
+                match self {
+                    $(CircuitElement::$variant(_) => stringify!($variant),)*
+                }
+            }
+
             /// The element's [`Device`](crate::element::Device).
             pub(crate) fn device(&self) -> &dyn crate::element::Device {
                 match self {
@@ -885,8 +897,10 @@ impl Circuit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sindr_devices::bjt::BjtKind;
+    use crate::engine::conformance_tests::every_element;
+    #[cfg(feature = "serde")]
     use sindr_devices::jfet::JfetKind;
+    #[cfg(feature = "serde")]
     use sindr_devices::mosfet::{MosfetKind, MosfetParams};
 
     #[test]
@@ -1305,253 +1319,12 @@ mod tests {
         }
     }
 
-    /// One of every element, with nets `<id>.0`, `<id>.1`, …, so a test can
-    /// tell which field an accessor reached.
-    fn every_element() -> Vec<CircuitElement> {
-        fn n<const N: usize>(id: &str) -> [NodeId; N] {
-            std::array::from_fn(|k| format!("{id}.{k}").into())
-        }
-        vec![
-            CircuitElement::Resistor(Resistor {
-                id: "R".into(),
-                nodes: n("R"),
-                resistance: 1.0,
-            }),
-            CircuitElement::VoltageSource(VoltageSource {
-                id: "V".into(),
-                nodes: n("V"),
-                voltage: 1.0,
-                waveform: None,
-            }),
-            CircuitElement::CurrentSource(CurrentSource {
-                id: "I".into(),
-                nodes: n("I"),
-                current: 1.0,
-                waveform: None,
-            }),
-            CircuitElement::Switch(Switch {
-                id: "S".into(),
-                nodes: n("S"),
-                closed: true,
-            }),
-            CircuitElement::Capacitor(Capacitor {
-                id: "C".into(),
-                nodes: n("C"),
-                capacitance: 1.0,
-            }),
-            CircuitElement::Battery(Battery {
-                id: "B".into(),
-                nodes: n("B"),
-                params: sindr_devices::battery::BatteryParams::constant(3.0, 1.0, 0.1),
-                state_of_charge: 1.0,
-            }),
-            CircuitElement::Inductor(Inductor {
-                id: "L".into(),
-                nodes: n("L"),
-                inductance: 1.0,
-                saturation: None,
-            }),
-            CircuitElement::Diode(Diode {
-                id: "D".into(),
-                nodes: n("D"),
-                temperature: 300.15,
-                model: None,
-            }),
-            CircuitElement::Led(Led {
-                id: "LED".into(),
-                nodes: n("LED"),
-                color: "red".into(),
-                temperature: 300.15,
-            }),
-            CircuitElement::Bjt(Bjt {
-                id: "Q".into(),
-                nodes: n("Q"),
-                kind: BjtKind::Npn,
-                bf: 100.0,
-                temperature: 300.15,
-                parasitic_caps: None,
-                model: None,
-            }),
-            CircuitElement::Mosfet(Mosfet {
-                id: "M".into(),
-                nodes: n("M"),
-                kind: MosfetKind::Nmos,
-                params: MosfetParams::default_nmos(),
-                parasitic_caps: None,
-                body_diode: None,
-            }),
-            CircuitElement::Jfet(Jfet {
-                id: "J".into(),
-                nodes: n("J"),
-                kind: JfetKind::NChannel,
-                idss: 1e-3,
-                vp: -2.0,
-                parasitic_caps: None,
-            }),
-            CircuitElement::Vcvs(Vcvs {
-                id: "E".into(),
-                nodes: n("E"),
-                control_nodes: ["E.c0".into(), "E.c1".into()],
-                gain: 1.0,
-            }),
-            CircuitElement::Vccs(Vccs {
-                id: "G".into(),
-                nodes: n("G"),
-                control_nodes: ["G.c0".into(), "G.c1".into()],
-                gm: 1.0,
-            }),
-            CircuitElement::Ccvs(Ccvs {
-                id: "H".into(),
-                nodes: n("H"),
-                control_source: "V".into(),
-                rm: 1.0,
-            }),
-            CircuitElement::Cccs(Cccs {
-                id: "F".into(),
-                nodes: n("F"),
-                control_source: "V".into(),
-                alpha: 1.0,
-            }),
-            CircuitElement::Pushbutton(Pushbutton {
-                id: "PB".into(),
-                nodes: n("PB"),
-                closed: false,
-            }),
-            CircuitElement::Relay(Relay {
-                id: "K".into(),
-                nodes: n("K"),
-                coil_resistance: 500.0,
-                pickup_voltage: 3.0,
-                inductance: 0.0,
-            }),
-            CircuitElement::Photoresistor(Photoresistor {
-                id: "LDR".into(),
-                nodes: n("LDR"),
-                light_level: 0.5,
-            }),
-            CircuitElement::Potentiometer(Potentiometer {
-                id: "POT".into(),
-                nodes: n("POT"),
-                resistance: 1e3,
-                position: 0.5,
-            }),
-            CircuitElement::ZenerDiode(ZenerDiode {
-                id: "DZ".into(),
-                nodes: n("DZ"),
-                vz: 5.1,
-                temperature: 300.15,
-            }),
-            CircuitElement::OpAmp(OpAmp {
-                id: "U".into(),
-                nodes: n("U"),
-                v_pos: 15.0,
-                v_neg: -15.0,
-                model: None,
-            }),
-            CircuitElement::Comparator(Comparator {
-                id: "CMP".into(),
-                nodes: n("CMP"),
-                v_pos: 5.0,
-                v_neg: 0.0,
-            }),
-            CircuitElement::SchottkyDiode(SchottkyDiode {
-                id: "DS".into(),
-                nodes: n("DS"),
-                temperature: 300.15,
-            }),
-            CircuitElement::Thermistor(Thermistor {
-                id: "TH".into(),
-                nodes: n("TH"),
-                temperature: 298.15,
-            }),
-            CircuitElement::Photodiode(Photodiode {
-                id: "PD".into(),
-                nodes: n("PD"),
-                irradiance: 1.0,
-                temperature: 300.15,
-            }),
-            CircuitElement::Varactor(Varactor {
-                id: "CV".into(),
-                nodes: n("CV"),
-                params: sindr_devices::varactor::VaractorParams::default(),
-            }),
-            CircuitElement::Igbt(Igbt {
-                id: "Z".into(),
-                nodes: n("Z"),
-                params: sindr_devices::igbt::IgbtParams::default(),
-            }),
-            CircuitElement::Transformer(Transformer {
-                id: "T".into(),
-                nodes: n("T"),
-                l1: 1.0,
-                l2: 1.0,
-                k: 0.99,
-                saturation: None,
-            }),
-            CircuitElement::Fuse(Fuse {
-                id: "FU".into(),
-                nodes: n("FU"),
-                rating: 1.0,
-                blown: false,
-            }),
-            CircuitElement::VoltageRegulator(VoltageRegulator {
-                id: "REG".into(),
-                nodes: n("REG"),
-                voltage: 5.0,
-                model: None,
-            }),
-            CircuitElement::SwitchingRegulator(SwitchingRegulator {
-                id: "SMPS".into(),
-                nodes: n("SMPS"),
-                topology: Default::default(),
-                voltage: 5.0,
-                model: Default::default(),
-            }),
-            CircuitElement::SwitchSpdt(SwitchSpdt {
-                id: "SW".into(),
-                nodes: n("SW"),
-                position: SpdtPosition::default(),
-            }),
-            CircuitElement::Crystal(Crystal {
-                id: "X".into(),
-                nodes: n("X"),
-                params: CrystalParams::from_datasheet(32768.0, 35e3, 1.5e-12),
-            }),
-            CircuitElement::FerriteBead(FerriteBead {
-                id: "FB".into(),
-                nodes: n("FB"),
-                params: FerriteBeadParams::from_datasheet(600.0, 0.1),
-            }),
-            CircuitElement::DigitalPin(DigitalPin {
-                id: "PIN".into(),
-                nodes: n("PIN"),
-                mode: crate::element::PinMode::PushPull,
-                level: true,
-                pull: crate::element::Pull::Up,
-                port: Some("PORTB".into()),
-                model: crate::element::PinModel::default(),
-            }),
-            CircuitElement::DcMotor(DcMotor {
-                id: "M".into(),
-                nodes: n("M"),
-                params: crate::element::DcMotorParams::new(2.0, 0.02),
-            }),
-            CircuitElement::LogicGate(LogicGate::new(
-                "G",
-                crate::element::GateKind::Nand,
-                ["G.0".into(), "G.1".into()],
-                ["G.2".into(), "G.3".into(), "G.4".into()],
-            )),
-        ]
-    }
-
     /// `nodes_mut` and `id_mut` reach the very fields `nodes` and `id`
     /// read, for every element: renaming nets and ids (as flattening a
     /// hierarchy does) can't miss a terminal or rename the wrong field.
     #[test]
     fn mutable_accessors_reach_the_fields_the_readers_read() {
         let elements = every_element();
-        assert_eq!(elements.len(), 38, "one of every CircuitElement");
         for mut element in elements {
             let id = element.id().to_string();
             let nodes = element.nodes().to_vec();
