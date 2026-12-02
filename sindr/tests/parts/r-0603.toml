@@ -1,0 +1,19 @@
+# A made-up chip resistor: one model, one parameter.
+format = "1.0"
+
+[part]
+name = "R-0603"
+description = "Thick-film chip resistor, 0603"
+pins = ["1", "2"]
+footprint = "Resistor_SMD:R_0603_1608Metric"
+fields = { tolerance = "1 %" }
+ratings = { power = 0.1, voltage = 50 }
+
+[params]
+r = { default = 10e3, range = [1e-3, 1e9], unit = "ohm" }
+
+[[body]]
+type = "resistor"
+id = "R"
+nodes = ["1", "2"]
+resistance = "{r}"

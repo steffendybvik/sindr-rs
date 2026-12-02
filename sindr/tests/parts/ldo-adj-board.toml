@@ -1,0 +1,49 @@
+# A made-up adjustable LDO breakout: output voltage as a parameter.
+format = "1.0"
+
+[module]
+name = "LDO-ADJ-BOARD"
+description = "Adjustable LDO breakout, 1.25 V reference"
+pins = ["VIN", "VOUT", "GND"]
+default_variant = "ideal"
+
+[params]
+vout = { default = 3.3, range = [1.25, 15], unit = "V" }
+iload_max = { default = 0.5, final = true, unit = "A" }
+r_top = { default = 10e3, unit = "ohm" }
+
+[variants.ideal]
+[[variants.ideal.body]]
+type = "voltage_regulator"
+id = "U1"
+nodes = ["VIN", "VOUT", "GND"]
+voltage = "{vout}"
+model = { dropout = 0.3, current_limit = "{iload_max}" }
+
+# The board as built: the divider that sets VOUT on a real board is here its
+# feedback load (sindr's regulator takes its voltage directly), plus caps.
+[variants.real]
+[[variants.real.body]]
+type = "voltage_regulator"
+id = "U1"
+nodes = ["VIN", "VOUT", "GND"]
+voltage = "{vout}"
+model = { dropout = 0.3, quiescent_current = 5e-3, current_limit = "{iload_max}" }
+[[variants.real.body]]
+type = "capacitor"
+id = "C_OUT"
+nodes = ["VOUT", "GND"]
+capacitance = 22e-6
+[[variants.real.body]]
+type = "resistor"
+id = "R_TOP"
+nodes = ["VOUT", "fb"]
+resistance = "{r_top}"
+[[variants.real.body]]
+type = "resistor"
+id = "R_BOT"
+nodes = ["fb", "GND"]
+resistance = "{r_top / (vout / 1.25 - 1)}"
+[variants.real.parts.C_OUT]
+fields = { dielectric = "X7R" }
+ratings = { voltage = 25 }

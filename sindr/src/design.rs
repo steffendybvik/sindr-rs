@@ -127,6 +127,31 @@ pub struct Block {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub default_variant: Option<String>,
+    /// What an instance may set, by name: each with a default, and
+    /// optionally a range or [`final`](Param::fixed). Names are compared
+    /// without case.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub params: BTreeMap<String, Param>,
+    /// Element fields of the block's own body set from its parameters when
+    /// an instance is flattened. A variant has its own.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub bindings: Vec<Binding>,
+    /// The block's own part data, when the block is a part: what a BOM
+    /// lists and what [`check_ratings`](crate::check_ratings) checks. It is
+    /// keyed by the instance's path when flattened, and a part whose picked
+    /// body is a single element takes the instance's path as that element's
+    /// id, so `D1` stays `D1`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub part: Option<Part>,
 }
 
 /// What [`Block::base_variant`] is when it isn't set.
@@ -147,6 +172,7 @@ impl Block {
                 components: &self.components,
                 instances: &self.instances,
                 parts: &self.parts,
+                bindings: &self.bindings,
             });
         }
         self.variants.get(name).map(|v| VariantRef {
@@ -154,6 +180,7 @@ impl Block {
             components: &v.components,
             instances: &v.instances,
             parts: &v.parts,
+            bindings: &v.bindings,
         })
     }
 
@@ -194,6 +221,13 @@ pub struct Variant {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub parts: BTreeMap<String, Part>,
+    /// Element fields set from the block's parameters, as
+    /// [`Block::bindings`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub bindings: Vec<Binding>,
 }
 
 /// One variant of a block, borrowed: [`Block::variant`].
@@ -207,6 +241,8 @@ pub struct VariantRef<'a> {
     pub instances: &'a [Instance],
     /// Part data, keyed by id.
     pub parts: &'a BTreeMap<String, Part>,
+    /// Element fields set from the block's parameters.
+    pub bindings: &'a [Binding],
 }
 
 /// One placement of a [`Block`]: what an `X` line is in SPICE.
@@ -228,6 +264,14 @@ pub struct Instance {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub variant: Option<String>,
+    /// Values for the block's [`params`](Block::params), by name: each an
+    /// expression (`"220"`, `"4.7k"`, `"vdd * 2"`) read in the scope the
+    /// instance sits in, so it can use its parent block's parameters.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub params: BTreeMap<String, String>,
 }
 
 impl Instance {
@@ -242,7 +286,23 @@ impl Instance {
             block: block.into(),
             nodes: nodes.into_iter().map(Into::into).collect(),
             variant: None,
+            params: BTreeMap::new(),
         }
+    }
+
+    /// This instance, setting the block's parameter `name` to `value`.
+    #[must_use]
+    pub fn with_param(self, name: impl Into<String>, value: f64) -> Self {
+        // `f64`'s `Display` round-trips exactly.
+        self.with_param_expr(name, value.to_string())
+    }
+
+    /// This instance, setting the block's parameter `name` to the
+    /// expression `expr`, read in the instance's own scope.
+    #[must_use]
+    pub fn with_param_expr(mut self, name: impl Into<String>, expr: impl Into<String>) -> Self {
+        self.params.insert(name.into(), expr.into());
+        self
     }
 
     /// This instance, placing the block's variant `name`.
@@ -250,6 +310,96 @@ impl Instance {
     pub fn with_variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
+    }
+}
+
+/// A parameter a [`Block`] declares, in [`Block::params`].
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Param {
+    /// Its value when an instance doesn't set it.
+    pub default: f64,
+    /// The lowest value an instance may set, inclusive.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub min: Option<f64>,
+    /// The highest value an instance may set, inclusive.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub max: Option<f64>,
+    /// Fixed by the block's author: an instance that sets it is an error.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, rename = "final", skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub fixed: bool,
+    /// Its unit, for people and tools (`"V"`, `"ohm"`). Not checked.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub unit: Option<String>,
+}
+
+impl Param {
+    /// A parameter defaulting to `default`, with no range.
+    pub fn new(default: f64) -> Self {
+        Self {
+            default,
+            ..Self::default()
+        }
+    }
+
+    /// This parameter, limited to `min..=max`.
+    #[must_use]
+    pub fn with_range(mut self, min: f64, max: f64) -> Self {
+        self.min = Some(min);
+        self.max = Some(max);
+        self
+    }
+
+    /// This parameter, fixed: no instance may set it.
+    #[must_use]
+    pub fn fixed(mut self) -> Self {
+        self.fixed = true;
+        self
+    }
+}
+
+/// An element field set from a block's parameters when an instance is
+/// flattened: `resistance` of `R` to `r`, `model.is` of `D` to `is * 2`.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Binding {
+    /// The element's id in the body.
+    pub element: String,
+    /// The field, as in the element's JSON, with `.` into nested tables
+    /// (`resistance`, `model.is`).
+    pub field: String,
+    /// The value: an expression of the block's parameters.
+    pub expr: String,
+}
+
+impl Binding {
+    /// `element`'s `field` set to `expr`.
+    pub fn new(
+        element: impl Into<String>,
+        field: impl Into<String>,
+        expr: impl Into<String>,
+    ) -> Self {
+        Self {
+            element: element.into(),
+            field: field.into(),
+            expr: expr.into(),
+        }
     }
 }
 
@@ -502,6 +652,37 @@ pub enum DesignError {
         /// The variant's ports.
         got: Vec<String>,
     },
+    /// An instance sets a parameter its block doesn't declare.
+    #[error("instance `{instance}` sets `{param}`, which block `{block}` has no parameter for")]
+    UnknownParam {
+        /// Full path of the instance.
+        instance: String,
+        /// The block it places.
+        block: String,
+        /// The parameter.
+        param: String,
+    },
+    /// An instance sets a parameter its block marks final.
+    #[error("instance `{instance}` sets `{param}`, which block `{block}` fixes")]
+    FinalParam {
+        /// Full path of the instance.
+        instance: String,
+        /// The block it places.
+        block: String,
+        /// The parameter.
+        param: String,
+    },
+    /// A parameter's value, or a binding's, can't be worked out, or is
+    /// outside the parameter's range.
+    #[error("instance `{instance}`: `{what}` {reason}")]
+    Param {
+        /// Full path of the instance.
+        instance: String,
+        /// The parameter, or the bound field (`R.resistance`).
+        what: String,
+        /// Why.
+        reason: String,
+    },
 }
 
 impl Circuit {
@@ -545,8 +726,9 @@ impl Circuit {
             stack: Vec::new(),
             out: &mut out,
         };
+        let top = HashMap::new();
         for instance in &self.instances {
-            expander.expand(instance, "", &HashMap::new())?;
+            expander.expand(instance, "", &HashMap::new(), &top)?;
         }
         Ok(Cow::Owned(out))
     }
@@ -561,12 +743,14 @@ struct Expander<'a> {
 
 impl<'a> Expander<'a> {
     /// Expand `instance`, which sits in the scope named `parent` (empty at
-    /// the top) whose ports bind as `parent_ports`.
+    /// the top) whose ports bind as `parent_ports` and whose parameters
+    /// are `parent_params`.
     fn expand(
         &mut self,
         instance: &'a Instance,
         parent: &str,
         parent_ports: &HashMap<&str, String>,
+        parent_params: &HashMap<String, f64>,
     ) -> Result<(), DesignError> {
         let path = join(parent, &instance.id);
         let block =
@@ -614,11 +798,46 @@ impl<'a> Expander<'a> {
             .zip(&instance.nodes)
             .map(|(port, net)| (port.as_str(), self.net(net, parent, parent_ports)))
             .collect();
+        let params = instance_params(block, instance, &path, parent_params)?;
+        for binding in body.bindings {
+            if !body.components.iter().any(|c| c.id() == binding.element) {
+                return Err(DesignError::Param {
+                    instance: path.clone(),
+                    what: format!("{}.{}", binding.element, binding.field),
+                    reason: "binds an element that isn't in the block".into(),
+                });
+            }
+        }
+        // A part that is one element keeps the instance's name: `D1`, not
+        // `D1.D`, so results and its part data meet under one id.
+        let single =
+            block.part.is_some() && body.components.len() == 1 && body.instances.is_empty();
+        if let Some(part) = &block.part {
+            self.out.parts.insert(path.clone(), part.clone());
+        }
 
         for component in body.components {
             let mut el = component.clone();
+            for binding in body.bindings.iter().filter(|b| b.element == component.id()) {
+                let what = || format!("{}.{}", binding.element, binding.field);
+                let value =
+                    eval_param(&binding.expr, &params).map_err(|reason| DesignError::Param {
+                        instance: path.clone(),
+                        what: what(),
+                        reason,
+                    })?;
+                set_field(&mut el, &binding.field, value).map_err(|reason| DesignError::Param {
+                    instance: path.clone(),
+                    what: what(),
+                    reason,
+                })?;
+            }
             let id = el.id_mut();
-            *id = join(&path, id);
+            *id = if single {
+                path.clone()
+            } else {
+                join(&path, id)
+            };
             for net in el.nodes_mut() {
                 *net = self.net(net, &path, &ports).into();
             }
@@ -650,7 +869,7 @@ impl<'a> Expander<'a> {
 
         self.stack.push(&instance.block);
         for child in body.instances {
-            self.expand(child, &path, &ports)?;
+            self.expand(child, &path, &ports, &params)?;
         }
         self.stack.pop();
         Ok(())
@@ -666,6 +885,119 @@ impl<'a> Expander<'a> {
             None => join(path, net),
         }
     }
+}
+
+/// `instance`'s parameter values: `block`'s defaults, overridden by what
+/// the instance sets, each read in its parent's scope `parent`.
+fn instance_params(
+    block: &Block,
+    instance: &Instance,
+    path: &str,
+    parent: &HashMap<String, f64>,
+) -> Result<HashMap<String, f64>, DesignError> {
+    let mut params: HashMap<String, f64> = block
+        .params
+        .iter()
+        .map(|(name, p)| (name.to_ascii_lowercase(), p.default))
+        .collect();
+    for (name, expr) in &instance.params {
+        let Some(decl) = block
+            .params
+            .iter()
+            .find(|(declared, _)| declared.eq_ignore_ascii_case(name))
+            .map(|(_, p)| p)
+        else {
+            return Err(DesignError::UnknownParam {
+                instance: path.to_string(),
+                block: instance.block.clone(),
+                param: name.clone(),
+            });
+        };
+        if decl.fixed {
+            return Err(DesignError::FinalParam {
+                instance: path.to_string(),
+                block: instance.block.clone(),
+                param: name.clone(),
+            });
+        }
+        let bad = |reason: String| DesignError::Param {
+            instance: path.to_string(),
+            what: name.clone(),
+            reason,
+        };
+        let value = eval_param(expr, parent).map_err(bad)?;
+        if decl.min.is_some_and(|min| value < min) || decl.max.is_some_and(|max| value > max) {
+            return Err(bad(format!(
+                "is {value}, outside {}..={}",
+                decl.min.unwrap_or(f64::NEG_INFINITY),
+                decl.max.unwrap_or(f64::INFINITY)
+            )));
+        }
+        params.insert(name.to_ascii_lowercase(), value);
+    }
+    Ok(params)
+}
+
+/// The value of parameter expression `expr` (with or without `{…}`) with
+/// `scope`'s parameters: a constant, so it may not read a voltage, a
+/// current or the time.
+fn eval_param(expr: &str, scope: &HashMap<String, f64>) -> Result<f64, String> {
+    let text = expr.trim();
+    let text = text
+        .strip_prefix('{')
+        .and_then(|t| t.strip_suffix('}'))
+        .unwrap_or(text);
+    let parsed = crate::expression::Expression::parse_with(text, &|name| scope.get(name).copied())
+        .map_err(|e| e.to_string())?;
+    if !parsed.variables().is_empty() {
+        return Err(format!(
+            "`{text}` reads a voltage, current or time; a parameter is a constant"
+        ));
+    }
+    let value = parsed.evaluate(&[]);
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(format!("`{text}` is {value}"))
+    }
+}
+
+/// Sets `element`'s `field` (as in its JSON, `.` into nested tables) to
+/// `value`, through its serde form, so it works for every element without a
+/// setter each. A missing table on the way (a `model` left out) is created,
+/// and must then deserialise with only what's in it.
+#[cfg(feature = "serde")]
+fn set_field(element: &mut CircuitElement, field: &str, value: f64) -> Result<(), String> {
+    use serde_json::{Map, Value};
+    fn put(slot: &mut Value, path: &[&str], value: f64) -> Result<(), String> {
+        if slot.is_null() {
+            *slot = Value::Object(Map::new());
+        }
+        let Value::Object(table) = slot else {
+            return Err(format!("isn't a field: `{}` is inside a value", path[0]));
+        };
+        match path {
+            [last] => {
+                if matches!(*last, "id" | "type" | "nodes") {
+                    return Err("can't be set from a parameter".into());
+                }
+                table.insert((*last).to_string(), Value::from(value));
+                Ok(())
+            }
+            [first, rest @ ..] => put(table.entry(*first).or_insert(Value::Null), rest, value),
+            [] => Err("names no field".into()),
+        }
+    }
+    let mut json = serde_json::to_value(&*element).map_err(|e| e.to_string())?;
+    let path: Vec<&str> = field.split('.').collect();
+    put(&mut json, &path, value)?;
+    *element = serde_json::from_value(json).map_err(|e| format!("doesn't fit the element: {e}"))?;
+    Ok(())
+}
+
+#[cfg(not(feature = "serde"))]
+fn set_field(_: &mut CircuitElement, _: &str, _: f64) -> Result<(), String> {
+    Err("needs the `serde` feature".into())
 }
 
 fn join(path: &str, name: &str) -> String {

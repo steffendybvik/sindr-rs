@@ -321,6 +321,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod examples;
+#[cfg(feature = "library")]
+#[cfg_attr(docsrs, doc(cfg(feature = "library")))]
+pub mod library;
 #[cfg(feature = "examples")]
 #[cfg_attr(docsrs, doc(cfg(feature = "examples")))]
 pub use examples::{get_examples, ExampleCircuit};
