@@ -1928,6 +1928,13 @@ fn tran_flasher() {
         .unwrap_or_else(|e| panic!("{case}: {e}"))
         .transient
         .unwrap();
+    // Each edge is a run of steps Newton can't take; cutting them by 8 and
+    // holding the next step keeps that to ~150 failures (halving took 321).
+    assert!(
+        tran.stats.newton_rejections < 200,
+        "{case}: {:?}",
+        tran.stats
+    );
     let time: Vec<f64> = tran.timesteps.iter().map(|s| s.time).collect();
     let node =
         |n: &str| -> Vec<f64> { tran.timesteps.iter().map(|s| s.node_voltages[n]).collect() };

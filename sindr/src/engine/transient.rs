@@ -603,8 +603,8 @@ impl TransientConfig {
 /// Steps are at most `tstep` (or `tmax`, if smaller), shortened where the
 /// truncation error is too large (unless `config.adaptive` is off), cut to
 /// land on every source-waveform breakpoint and every time a behavioural
-/// source compares `time` with a constant (`time < 1u`), and halved and
-/// retried when Newton fails. [`SimulationResult::transient`] holds one
+/// source compares `time` with a constant (`time < 1u`), and cut to an
+/// eighth and retried when Newton fails. [`SimulationResult::transient`] holds one
 /// snapshot per step,
 /// the last at `tstop`; the other fields hold the final instant.
 ///
@@ -936,7 +936,7 @@ pub(crate) struct Stepper {
     num_vsources: usize,
     opts: SolverOptions,
     pub(crate) config: TransientConfig,
-    /// The longest step, and the floor Newton failures halve it down to
+    /// The longest step, and the floor Newton failures cut it down to
     /// before trying pseudo-transient continuation.
     pub(crate) h_max: f64,
     h_min: f64,
@@ -1177,6 +1177,8 @@ impl Stepper {
         // A point just past a restart, solved to give the error estimate
         // its first steps' worth of history; kept once a step is accepted.
         let mut probe = None;
+        // Whether Newton failed at a longer step before this one converged.
+        let mut retried = false;
         let (integ, dt, t_next, t_src, on_bp, landing, jumped, grow, next) = loop {
             // A grid point within rounding of `until` is `until`.
             let next_grid = match (s.grid + 1) as f64 * config.tstep {
@@ -1221,9 +1223,13 @@ impl Stepper {
             let next =
                 match solver.solve(&integ, t_src, &s.caps, &s.inds, &s.parasitic, &s.solution) {
                     Ok(next) => next,
-                    Err(e) if e.is_retryable() && dt / 2.0 >= h_min => {
+                    // Cut by 8, as SPICE does: a step Newton can't take is
+                    // usually far too long, not just too long (the run nearing a
+                    // regenerative edge), and each failure costs a full Newton.
+                    Err(e) if e.is_retryable() && dt > h_min => {
                         s.stats.newton_rejections += 1;
-                        s.h = dt / 2.0;
+                        retried = true;
+                        s.h = (dt / NEWTON_CUT).max(h_min);
                         continue;
                     }
                     // Even the shortest step fails: a regenerative edge the node
@@ -1294,6 +1300,11 @@ impl Stepper {
                     }
                     grow = factor.min(2.0);
                 }
+            }
+            // After a retry, hold the step: doubling it straight back would
+            // fail again at the same place.
+            if retried {
+                grow = grow.min(1.0);
             }
             break (integ, dt, t_next, t_src, on_bp, landing, jumped, grow, next);
         };
@@ -1987,6 +1998,9 @@ impl StepPrep {
 
 /// Solves one transient step: a single linear solve, or Newton–Raphson when
 /// the circuit has nonlinear devices.
+/// How much a step shrinks when Newton fails on it.
+const NEWTON_CUT: f64 = 8.0;
+
 struct StepSolver<'a> {
     /// The run's system, cleared for every Newton iteration and step.
     system: &'a Mutex<Option<MnaSystem>>,
