@@ -435,6 +435,16 @@ fn integrate(points: &[NoisePoint], psd: &dyn Fn(&NoisePoint) -> f64) -> f64 {
         .sum()
 }
 
+/// How many noise generators flat `circuit` has at the operating point `dc`.
+#[cfg(test)]
+pub(crate) fn generator_count(
+    circuit: &Circuit,
+    node_map: &NodeMap,
+    dc: &SimulationResult,
+) -> usize {
+    generators(circuit, node_map, dc).len()
+}
+
 /// Every noise source in flat `circuit`, at the operating point `dc`.
 fn generators(circuit: &Circuit, node_map: &NodeMap, dc: &SimulationResult) -> Vec<Generator> {
     let mut sources = NoiseSources {
