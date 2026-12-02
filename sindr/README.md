@@ -953,6 +953,8 @@ assert!(report.is_safe()); // false while anything is exceeded *or* unverified
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+In a transient each check also says when the value first went over the limit (`first_exceeded`) and for how long in all (`exceeded_for`), both interpolated between steps: a part over its rating only while a capacitor charges reports that window, and one switched on with nothing to limit it is over from the edge to the end of the run.
+
 Each component kind has ratings it needs, checked whether set or not; a missing one is `RatingStatus::Unverified`, never a pass:
 
 | Component | Needs |

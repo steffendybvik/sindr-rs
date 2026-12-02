@@ -1166,6 +1166,8 @@ assert!(report.is_safe()); // false while anything is exceeded *or* unverified
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+In a transient each check also says when the value first went over the limit (`first_exceeded`) and for how long in all (`exceeded_for`), both interpolated between steps: a part over its rating only while a capacitor charges reports that window, and one switched on with nothing to limit it is over from the edge to the end of the run.
+
 Each component kind has ratings it needs, checked whether set or not; a missing one is `RatingStatus::Unverified`, never a pass:
 
 | Component | Needs |
@@ -10455,7 +10457,9 @@ limits?
 component id in [`Circuit::parts`]). It looks at the DC operating point,
 or at every step of a transient, since peaks (inrush, inductive
 kickback, start-up) are what kill parts. For each part and rating it
-reports the worst value, when it happened, the limit and the margin left.
+reports the worst value, when it happened, the limit and the margin left,
+and in a transient when the value first went over the limit and for how
+long in all ([`RatingCheck::first_exceeded`], [`RatingCheck::exceeded_for`]).
 
 Each component kind has ratings it needs, which are checked whether set
 or not. A needed rating that isn't set comes back
@@ -10581,6 +10585,16 @@ pub struct RatingCheck {
     pub worst: Option<f64>,
     /// When the worst value happened (s). `None` for a DC operating point.
     pub time: Option<f64>,
+    /// When the value first went over the limit (s), interpolated between
+    /// timesteps. `None` for a DC operating point, or when it never did.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub first_exceeded: Option<f64>,
+    /// How long the value was over the limit in all (s), interpolated
+    /// between timesteps: a part over its rating only while a capacitor
+    /// charges reports that window. `None` for a DC operating point, or
+    /// when the part has no limit or can't be measured.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub exceeded_for: Option<f64>,
     /// Margin left, as a percentage of the limit: `100·(limit − worst)/limit`.
     /// Negative when exceeded; `None` when unverified.
     pub margin_percent: Option<f64>,
