@@ -13,7 +13,7 @@ fn library() -> Library {
     let names = lib
         .load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/parts"))
         .unwrap();
-    assert_eq!(names.len(), 5, "{names:?}");
+    assert_eq!(names.len(), 6, "{names:?}");
     lib
 }
 
@@ -644,5 +644,114 @@ fn named_bindings_round_trip_and_export() {
     assert!(
         (solve_op(&parsed).unwrap().voltage("b").unwrap() - 4.0).abs() < 1e-9,
         "{deck}"
+    );
+}
+
+// ---- Naming (SIN-303).
+
+#[test]
+fn the_primary_takes_the_instance_id_in_every_variant() {
+    let lib = library();
+    let ids = |variant: &str| {
+        let mut c = Circuit::new("gnd", vec![supply("V1", "d", 5.0), supply("VG", "g", 5.0)]);
+        c.place(
+            &lib,
+            Instance::new("Q1", "NMOS-60V", ["gnd", "g", "d"]).with_variant(variant),
+        )
+        .unwrap();
+        let flat = c.flatten().unwrap();
+        let ids: Vec<String> = flat.components.iter().map(|e| e.id().to_string()).collect();
+        (
+            ids,
+            flat.parts.contains_key("Q1"),
+            solve_op(&c).unwrap().current("Q1"),
+        )
+    };
+    let (fitted, part, i_fitted) = ids("fitted");
+    assert!(
+        fitted.contains(&"Q1".into()) && fitted.contains(&"Q1.BD".into()),
+        "{fitted:?}"
+    );
+    assert!(part, "the part data sits on the channel");
+    let (channel, _, i_channel) = ids("channel_only");
+    assert!(channel.contains(&"Q1".into()) && !channel.contains(&"Q1.BD".into()));
+    // Results read the same id whichever model is picked.
+    assert!(i_fitted.is_some() && i_channel.is_some());
+}
+
+#[test]
+fn one_element_parts_get_their_primary_without_saying_so() {
+    let lib = library();
+    assert_eq!(lib.get("R-0603").unwrap().primary.as_deref(), Some("R"));
+    let d = lib.get("D-SS-100V").unwrap();
+    assert!(d.primary.is_some() && d.variants.values().all(|v| v.primary.is_some()));
+    // Modules don't.
+    assert!(lib.get("LDO-ADJ-BOARD").unwrap().primary.is_none());
+}
+
+#[test]
+fn primaries_must_agree_and_exist() {
+    use sindr::design::{Block, Variant};
+    let r = |id: &str| resistor(id, "p", "0", 1.0);
+    let place = |block: Block| {
+        let mut c = Circuit::new("0", vec![supply("V1", "a", 1.0)]);
+        c.blocks.insert("B".into(), block);
+        c.instances.push(Instance::new("X1", "B", ["a"]));
+        c.flatten()
+    };
+    let other = Variant {
+        ports: vec!["p".into()],
+        components: vec![r("R")],
+        ..Variant::default()
+    };
+    let mut block = Block {
+        ports: vec!["p".into()],
+        components: vec![r("R")],
+        primary: Some("R".into()),
+        ..Block::default()
+    };
+    block.variants.insert("other".into(), other.clone());
+    assert!(matches!(
+        place(block.clone()),
+        Err(DesignError::Primary { .. })
+    ));
+    block.primary = Some("NOPE".into());
+    assert!(matches!(place(block), Err(DesignError::Primary { .. })));
+}
+
+#[test]
+fn a_sibling_reading_the_primarys_current_follows_its_name() {
+    use sindr::design::Block;
+    use sindr::element::Cccs;
+    // A current mirror of the primary: a CCCS copying the sense source.
+    let mut c = Circuit::new(
+        "gnd",
+        vec![supply("V1", "a", 1.0), resistor("RL", "out", "gnd", 1.0)],
+    );
+    c.blocks.insert(
+        "B".into(),
+        Block {
+            ports: vec!["p".into(), "o".into()],
+            components: vec![
+                VoltageSource::dc("S", ["p", "m"], 0.0).into(),
+                resistor("R", "m", "gnd", 1e3),
+                CircuitElement::Cccs(Cccs {
+                    id: "F".into(),
+                    nodes: ["gnd".into(), "o".into()],
+                    control_source: "S".into(),
+                    alpha: 2.0,
+                }),
+            ],
+            primary: Some("S".into()),
+            ..Block::default()
+        },
+    );
+    c.instances.push(Instance::new("X1", "B", ["a", "out"]));
+    let op = solve_op(&c).unwrap();
+    // 1 mA through the sense source, doubled into 1 Ω.
+    assert!(
+        (op.voltage("out").unwrap().abs() - 2e-3).abs() < 1e-9,
+        "{:?}",
+        op.voltage("out")
     );
 }

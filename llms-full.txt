@@ -6202,6 +6202,14 @@ pub struct Block {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub provenance: Option<Provenance>,
+    /// The element of the block's own body that takes the instance's own
+    /// id when flattened (`D1`, not `D1.D`); everything else is named under
+    /// it. When any variant has a primary, every variant must.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub primary: Option<String>,
 }
 
 /// What [`Block::base_variant`] is when it isn't set.
@@ -6256,6 +6264,13 @@ pub struct Variant {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub provenance: Option<Provenance>,
+    /// The element that takes the instance's own id, as
+    /// [`Block::primary`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub primary: Option<String>,
 }
 
 /// One variant of a block, borrowed: [`Block::variant`].
@@ -6272,6 +6287,8 @@ pub struct VariantRef<'a> {
     pub bindings: &'a [Binding],
     /// Where the variant's model came from.
     pub provenance: Option<&'a Provenance>,
+    /// The element that takes the instance's own id.
+    pub primary: Option<&'a str>,
 }
 
 /// One placement of a [`Block`]: what an `X` line is in SPICE. Build one
@@ -6808,6 +6825,17 @@ pub enum DesignError {
         instance: String,
         /// The block it places.
         block: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// A variant's primary isn't one of its elements, or some variants have
+    /// a primary and others don't.
+    #[error("variant `{variant}` of block `{block}`: the primary {reason}")]
+    Primary {
+        /// The block.
+        block: String,
+        /// The variant.
+        variant: String,
         /// What is wrong.
         reason: String,
     },
@@ -10989,6 +11017,11 @@ resistance = "{r}"        # read per instance when flattened
   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`).
 - Parameter names are identifiers, not `pi` or `time`, and unique
   without regard to case. Defaults are finite and inside their range.
+- Everything inside an instance is named under it (`X1.U1`), except
+  the variant's `primary` element, which takes the instance's own id
+  (`Q1` for the channel, `Q1.BD` for its body diode). If one variant
+  names a primary, every variant must. A `[part]` that is one element in
+  every variant has that element as its primary without saying so.
 - A variant may carry `provenance = { source = "fitted", verified =
   "golden", note = "…" }`: see [`Provenance`].
 
