@@ -137,6 +137,85 @@ fn params_resolve_in_dependency_order() {
     assert_eq!(resistance(&netlist, "r3"), 27.0);
 }
 
+/// `.param` values take ngspice's functions, comparisons, `&&`, `||`, `!`
+/// and `?:`. Each expected value is what ngspice 47 gives for the same
+/// `.param`.
+#[test]
+fn params_take_functions_comparisons_and_conditionals() {
+    let cases: &[(&str, f64)] = &[
+        ("sqrt(4)", 2.0),
+        ("abs(-3)", 3.0),
+        ("pow(-2,3)", -8.0),
+        ("max(3, 7)", 7.0),
+        ("min(3,7)", 3.0),
+        ("log(100)", 100f64.ln()),
+        ("log10(100)", 2.0),
+        ("exp(1)", std::f64::consts::E),
+        ("floor(-1.5)", -2.0),
+        ("ceil(1.2)", 2.0),
+        ("sgn(-4)", -1.0),
+        ("pwr(-2,2)", 4.0),
+        ("pwr(-2,3)", 8.0),
+        ("int(-2.7)", -2.0),
+        ("int(2.7)", 2.0),
+        ("nint(2.5)", 2.0),
+        ("nint(-2.5)", -2.0),
+        ("nint(3.5)", 4.0),
+        ("SQRT(9)", 3.0),
+        ("2>1", 1.0),
+        ("2>=2", 1.0),
+        ("2==2", 1.0),
+        ("2!=2", 0.0),
+        ("2+3>4", 1.0),
+        ("1&&0", 0.0),
+        ("1||0", 1.0),
+        ("!0", 1.0),
+        ("1<2 ? 10 : 20", 10.0),
+        ("1 ? 2 : 3 ? 4 : 5", 2.0),
+        ("0 ? 2 : 0 ? 4 : 5", 5.0),
+        ("x > 2 ? sqrt(x*x) : -1", 3.0),
+        ("0 ? 1/0 : 7", 7.0),
+    ];
+    let mut deck = String::from("* p\n.param x=3\n");
+    for (k, (expr, _)) in cases.iter().enumerate() {
+        deck.push_str(&format!(".param a{k}={{{expr}}}\nV{k} n{k} 0 {{a{k}}}\n"));
+    }
+    deck.push_str(".end\n");
+    let netlist = parse_str(&deck).unwrap();
+    for (k, (expr, want)) in cases.iter().enumerate() {
+        let got = netlist
+            .circuit
+            .components
+            .iter()
+            .find_map(|c| match c {
+                CircuitElement::VoltageSource(VoltageSource { id, voltage, .. })
+                    if *id == format!("v{k}") =>
+                {
+                    Some(*voltage)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!((got - want).abs() < 1e-12, "{expr}: {got}, ngspice {want}");
+    }
+}
+
+/// A function with no real value is an error, as in ngspice, and so is a
+/// call with the wrong number of arguments or an unknown function.
+#[test]
+fn params_refuse_functions_without_a_real_value() {
+    for expr in [
+        "sqrt(-1)",
+        "pow(-8, 1/3)",
+        "sqrt(1, 2)",
+        "nosuch(1)",
+        "1 ? 2",
+    ] {
+        let deck = format!("* p\n.param a={{{expr}}}\nV1 n 0 {{a}}\n.end\n");
+        assert!(parse_str(&deck).is_err(), "{expr} parsed");
+    }
+}
+
 /// A `.param` inside a `.subckt` is local to each instance, and sees the
 /// instance's own parameters.
 #[test]

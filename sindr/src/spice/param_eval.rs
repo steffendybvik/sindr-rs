@@ -1,4 +1,4 @@
-//! `.param` arithmetic evaluator with lexical scoping.
+//! `.param` expression evaluator (arithmetic, functions, comparisons, `?:`) with lexical scoping.
 //!
 //! Operates on the [`ParamExpr`](crate::spice::ast::ParamExpr) AST shaped by the
 //! grammar. Pure: takes a [`ParamScope`] (a stack of frames) and folds
@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use miette::NamedSource;
 
-use crate::spice::ast::{BinOp, ParamExpr};
+use crate::spice::ast::{BinOp, LogicOp, ParamExpr};
 use crate::spice::error::SpiceParseError;
 
 /// Lexically-scoped parameter table. Push a new frame when entering a
@@ -94,6 +94,9 @@ pub(crate) enum EvalError {
     DivByZero,
     /// Cyclic dependencies among bindings in the same `.param` list.
     Circular(Vec<String>),
+    /// A function with no real value at its arguments (`sqrt(-1)`), which
+    /// ngspice refuses too.
+    NotReal(&'static str),
 }
 
 /// Lift an [`EvalError`] to a [`SpiceParseError`], preserving the variant so
@@ -121,6 +124,13 @@ pub(crate) fn eval_error_to_parse_error(e: EvalError, src_name: &str) -> SpicePa
             src,
             bad_span,
         },
+        EvalError::NotReal(func) => SpiceParseError::Syntax {
+            message: format!(
+                "`{func}` has no real value at its arguments in a parameter expression"
+            ),
+            src,
+            bad_span,
+        },
     }
 }
 
@@ -133,6 +143,45 @@ pub(crate) fn eval(expr: &ParamExpr, scope: &ParamScope) -> Result<f64, EvalErro
             .ok_or_else(|| EvalError::UndefinedParam(name.clone())),
         ParamExpr::Neg(inner) => Ok(-eval(inner, scope)?),
         ParamExpr::Pow(base, exp) => Ok(eval(base, scope)?.powf(eval(exp, scope)?)),
+        ParamExpr::Call(func, args) => {
+            let x = args
+                .iter()
+                .map(|a| eval(a, scope))
+                .collect::<Result<Vec<_>, _>>()?;
+            let v = match func {
+                // ngspice's `.param` pwr is |x|^y; its B-source pwr keeps x's sign.
+                crate::expression::Func::Pwr => x[0].abs().powf(x[1]),
+                _ => crate::expression::call(*func, &x),
+            };
+            if v.is_finite() || x.iter().any(|a| !a.is_finite()) {
+                Ok(v)
+            } else {
+                Err(EvalError::NotReal(func.name()))
+            }
+        }
+        ParamExpr::Logic(l, op, r) => {
+            let (a, b) = (eval(l, scope)?, eval(r, scope)?);
+            let truth = match op {
+                LogicOp::Eq => a == b,
+                LogicOp::Ne => a != b,
+                LogicOp::Lt => a < b,
+                LogicOp::Le => a <= b,
+                LogicOp::Gt => a > b,
+                LogicOp::Ge => a >= b,
+                LogicOp::And => a != 0.0 && b != 0.0,
+                LogicOp::Or => a != 0.0 || b != 0.0,
+            };
+            Ok(f64::from(u8::from(truth)))
+        }
+        ParamExpr::Not(inner) => Ok(f64::from(u8::from(eval(inner, scope)? == 0.0))),
+        // Only the branch taken is evaluated, so the other may divide by 0.
+        ParamExpr::Cond(c, a, b) => {
+            if eval(c, scope)? != 0.0 {
+                eval(a, scope)
+            } else {
+                eval(b, scope)
+            }
+        }
         ParamExpr::BinOp(l, op, r) => {
             let lv = eval(l, scope)?;
             let rv = eval(r, scope)?;
@@ -234,7 +283,17 @@ fn collect_refs(expr: &ParamExpr, out: &mut HashSet<String>) {
         ParamExpr::Ref(name) => {
             out.insert(name.clone());
         }
-        ParamExpr::Neg(inner) => collect_refs(inner, out),
+        ParamExpr::Neg(inner) | ParamExpr::Not(inner) => collect_refs(inner, out),
+        ParamExpr::Call(_, args) => args.iter().for_each(|a| collect_refs(a, out)),
+        ParamExpr::Logic(l, _, r) => {
+            collect_refs(l, out);
+            collect_refs(r, out);
+        }
+        ParamExpr::Cond(c, a, b) => {
+            collect_refs(c, out);
+            collect_refs(a, out);
+            collect_refs(b, out);
+        }
         ParamExpr::Pow(a, b) => {
             collect_refs(a, out);
             collect_refs(b, out);

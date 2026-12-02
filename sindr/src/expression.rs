@@ -25,7 +25,8 @@
 //! pwr min max` (two), `limit(x, lo, hi)` (`x` clamped to `[lo, hi]`; ngspice 47's
 //! B-source `limit` is no clamp, so a deck using it differs there), and the
 //! step-like `u` (1 for `x > 0`, ½ at 0 as in ngspice), `uramp` (`max(x, 0)`),
-//! `sgn`, `floor`, `ceil`. Function and
+//! `sgn`, `floor`, `ceil`, `int` (toward 0) and `nint` (to the nearest
+//! integer, a half to even, as in ngspice). Function and
 //! variable names ignore case; node and source names are kept as written.
 //!
 //! Steps, comparisons and the branches of `?:` have zero derivative, so
@@ -157,17 +158,18 @@ const ATOM: u8 = 9;
 
 macro_rules! funcs {
     ($($name:ident $text:literal $arity:literal),* $(,)?) => {
+        /// A function an expression can call, shared with `.param` values.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        enum Func { $($name),* }
+        pub(crate) enum Func { $($name),* }
 
         impl Func {
-            fn from_name(name: &str) -> Option<Func> {
+            pub(crate) fn from_name(name: &str) -> Option<Func> {
                 match name { $($text => Some(Func::$name),)* _ => None }
             }
-            fn name(self) -> &'static str {
+            pub(crate) fn name(self) -> &'static str {
                 match self { $(Func::$name => $text),* }
             }
-            fn arity(self) -> usize {
+            pub(crate) fn arity(self) -> usize {
                 match self { $(Func::$name => $arity),* }
             }
         }
@@ -179,7 +181,7 @@ funcs! {
     Sin "sin" 1, Cos "cos" 1, Tan "tan" 1, Asin "asin" 1, Acos "acos" 1, Atan "atan" 1,
     Sinh "sinh" 1, Cosh "cosh" 1, Tanh "tanh" 1, U "u" 1, Uramp "uramp" 1, Sgn "sgn" 1,
     Floor "floor" 1, Ceil "ceil" 1, Atan2 "atan2" 2, Pow "pow" 2, Pwr "pwr" 2,
-    Min "min" 2, Max "max" 2, Limit "limit" 3,
+    Min "min" 2, Max "max" 2, Limit "limit" 3, Int "int" 1, Nint "nint" 1,
 }
 
 impl Expression {
@@ -816,7 +818,8 @@ fn apply(op: Op, a: f64, b: f64) -> f64 {
     }
 }
 
-fn call(func: Func, x: &[f64]) -> f64 {
+/// `func` of `x`, which holds `func.arity()` arguments.
+pub(crate) fn call(func: Func, x: &[f64]) -> f64 {
     match func {
         Func::Abs => x[0].abs(),
         Func::Sqrt => x[0].sqrt(),
@@ -854,6 +857,9 @@ fn call(func: Func, x: &[f64]) -> f64 {
         }
         Func::Floor => x[0].floor(),
         Func::Ceil => x[0].ceil(),
+        Func::Int => x[0].trunc(),
+        // ngspice rounds a half to even: nint(2.5) is 2, nint(3.5) is 4.
+        Func::Nint => x[0].round_ties_even(),
         Func::Atan2 => x[0].atan2(x[1]),
         Func::Pow => x[0].powf(x[1]),
         Func::Pwr => x[0].abs().powf(x[1]).copysign(x[0]),
@@ -1010,7 +1016,7 @@ fn eval_dual(node: &Node, values: &[f64], n: usize) -> Dual {
                         0.0
                     }
                 }
-                Func::U | Func::Sgn | Func::Floor | Func::Ceil => 0.0,
+                Func::U | Func::Sgn | Func::Floor | Func::Ceil | Func::Int | Func::Nint => 0.0,
                 Func::Atan2 => {
                     let b = x.next().expect("two arguments");
                     let (y, xx) = (x0, xv[1]);
@@ -1247,6 +1253,8 @@ mod tests {
             ("uramp(-1)+uramp(2)", 2.0),
             ("sgn(-3)+sgn(0)+sgn(5)", 0.0),
             ("floor(1.5)+ceil(1.5)", 3.0),
+            ("nint(2.5)+nint(3.5)+nint(-2.5)", 4.0),
+            ("int(-2.7)+int(2.7)", 0.0),
             ("atan2(0,1)", 0.0),
             ("pow(2,3)", 8.0),
             ("pwr(-2,2)", -4.0),
@@ -1301,7 +1309,7 @@ mod tests {
             "limit(-v(a),0,1)",
             "v(a)>1?v(a)*v(b):-v(b)",
             "-v(a)+i(V1)*time",
-            "u(v(a))+sgn(v(a))+floor(v(a))+ceil(v(a))",
+            "u(v(a))+sgn(v(a))+floor(v(a))+ceil(v(a))+int(v(a))+nint(v(a))",
         ];
         let at = [1.3, 2.1, 0.7, 0.4];
         for text in cases {
