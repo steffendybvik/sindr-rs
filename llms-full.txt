@@ -6172,13 +6172,13 @@ pub struct Block {
     )]
     pub default_variant: Option<String>,
     /// What an instance may set, by name: each with a default, and
-    /// optionally a range or [`final`](Param::fixed). Names are compared
+    /// optionally a range or [`fixed`](BlockParam::fixed). Names are compared
     /// without case.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
-    pub params: BTreeMap<String, Param>,
+    pub params: BTreeMap<String, BlockParam>,
     /// Element fields of the block's own body set from its parameters when
     /// an instance is flattened. A variant has its own.
     #[cfg_attr(
@@ -6196,6 +6196,12 @@ pub struct Block {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub part: Option<Part>,
+    /// Where the block's own body came from, as a variant.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub provenance: Option<Provenance>,
 }
 
 /// What [`Block::base_variant`] is when it isn't set.
@@ -6244,6 +6250,12 @@ pub struct Variant {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub bindings: Vec<Binding>,
+    /// Where this variant's model came from.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub provenance: Option<Provenance>,
 }
 
 /// One variant of a block, borrowed: [`Block::variant`].
@@ -6258,9 +6270,12 @@ pub struct VariantRef<'a> {
     pub parts: &'a BTreeMap<String, Part>,
     /// Element fields set from the block's parameters.
     pub bindings: &'a [Binding],
+    /// Where the variant's model came from.
+    pub provenance: Option<&'a Provenance>,
 }
 
-/// One placement of a [`Block`]: what an `X` line is in SPICE.
+/// One placement of a [`Block`]: what an `X` line is in SPICE. Build one
+/// with [`Instance::new`] and the `with_` methods.
 pub struct Instance {
     /// Instance id, unique in its scope (`"X1"`). Prefixes everything inside
     /// it when flattened.
@@ -6276,14 +6291,24 @@ pub struct Instance {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub variant: Option<String>,
-    /// Values for the block's [`params`](Block::params), by name: each an
-    /// expression (`"220"`, `"4.7k"`, `"vdd * 2"`) read in the scope the
-    /// instance sits in, so it can use its parent block's parameters.
+    /// Values for the block's [`params`](Block::params), by name: a
+    /// number, or an expression (`"4.7k"`, `"vdd * 2"`) read in the scope
+    /// the instance sits in, so it can use its parent block's parameters.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
-    pub params: BTreeMap<String, String>,
+    pub params: BTreeMap<String, ParamValue>,
+}
+
+/// An instance's value for a block parameter: a number, or an expression
+/// of the parameters in the instance's scope. In JSON, a number or a
+/// string.
+pub enum ParamValue {
+    /// A value.
+    Number(f64),
+    /// An expression (`"4.7k"`, `"{vdd * 2}"`), braces optional.
+    Expr(String),
 }
 
 impl Instance {
@@ -6295,7 +6320,7 @@ impl Instance {
     ) -> Self { … }
 
     /// This instance, setting the block's parameter `name` to `value`.
-    pub fn with_param(self, name: impl Into<String>, value: f64) -> Self { … }
+    pub fn with_param(mut self, name: impl Into<String>, value: f64) -> Self { … }
 
     /// This instance, setting the block's parameter `name` to the
     /// expression `expr`, read in the instance's own scope.
@@ -6305,8 +6330,10 @@ impl Instance {
     pub fn with_variant(mut self, name: impl Into<String>) -> Self { … }
 }
 
-/// A parameter a [`Block`] declares, in [`Block::params`].
-pub struct Param {
+/// A parameter a [`Block`] declares, in [`Block::params`]. Its name is an
+/// identifier (letters, digits and `_`, not starting with a digit), other
+/// than `pi` and `time`, and unique in the block without regard to case.
+pub struct BlockParam {
     /// Its value when an instance doesn't set it.
     pub default: f64,
     /// The lowest value an instance may set, inclusive.
@@ -6324,7 +6351,7 @@ pub struct Param {
     /// Fixed by the block's author: an instance that sets it is an error.
     #[cfg_attr(
         feature = "serde",
-        serde(default, rename = "final", skip_serializing_if = "std::ops::Not::not")
+        serde(default, skip_serializing_if = "std::ops::Not::not")
     )]
     pub fixed: bool,
     /// Its unit, for people and tools (`"V"`, `"ohm"`). Not checked.
@@ -6335,7 +6362,7 @@ pub struct Param {
     pub unit: Option<String>,
 }
 
-impl Param {
+impl BlockParam {
     /// A parameter defaulting to `default`, with no range.
     pub fn new(default: f64) -> Self { … }
 
@@ -6343,7 +6370,54 @@ impl Param {
     pub fn with_range(mut self, min: f64, max: f64) -> Self { … }
 
     /// This parameter, fixed: no instance may set it.
-    pub fn fixed(mut self) -> Self { … }
+    pub fn with_fixed(mut self) -> Self { … }
+}
+
+/// Where a variant's model came from, and how far it has been checked.
+pub struct Provenance {
+    /// Where the model's values came from.
+    pub source: ModelSource,
+    /// How far they have been checked.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub verified: Verification,
+    /// What it was fitted to, against what, by whom and when.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub note: Option<String>,
+}
+
+impl Provenance {
+    /// A model from `source`, not yet checked.
+    pub fn new(source: ModelSource) -> Self { … }
+}
+
+/// Where a model's values came from.
+pub enum ModelSource {
+    /// A textbook or generic model, not of this part.
+    Generic,
+    /// Typed in from the datasheet's figures.
+    Datasheet,
+    /// Fitted to datasheet points (`DiodeModel::from_datasheet` and kin).
+    Fitted,
+    /// The manufacturer's model, by reference.
+    Vendor,
+    /// Fitted to measurements of real parts.
+    Measured,
+}
+
+/// How far a model has been checked.
+pub enum Verification {
+    /// Not checked.
+    #[default]
+    None,
+    /// Solves the same as ngspice with the same model.
+    Golden,
+    /// Overlaid on the datasheet's curves, within the envelope in its note.
+    Curves,
+    /// Checked against real parts on a bench.
+    Measured,
 }
 
 /// An element field set from a block's parameters when an instance is
@@ -6582,9 +6656,9 @@ pub enum DesignError {
         /// The parameter.
         param: String,
     },
-    /// An instance sets a parameter its block marks final.
+    /// An instance sets a parameter its block fixes.
     #[error("instance `{instance}` sets `{param}`, which block `{block}` fixes")]
-    FinalParam {
+    FixedParam {
         /// Full path of the instance.
         instance: String,
         /// The block it places.
@@ -6592,18 +6666,72 @@ pub enum DesignError {
         /// The parameter.
         param: String,
     },
-    /// A parameter's value, or a binding's, can't be worked out, or is
-    /// outside the parameter's range.
-    #[error("instance `{instance}`: `{what}` {reason}")]
-    Param {
+    /// A block declares a parameter it can't have: a name that isn't an
+    /// identifier, is reserved or repeats another's without regard to
+    /// case, a default that isn't finite, a range with `min > max` or a
+    /// NaN bound, or a default outside its range.
+    #[error("block `{block}` declares parameter `{param}`: {reason}")]
+    BadParam {
+        /// The block.
+        block: String,
+        /// The parameter.
+        param: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// An instance's value for a parameter isn't a finite number.
+    #[error("instance `{instance}` sets `{param}`: {reason}")]
+    ParamValue {
         /// Full path of the instance.
         instance: String,
-        /// The parameter, or the bound field (`R.resistance`).
-        what: String,
+        /// The parameter.
+        param: String,
+        /// Why: the expression's error, or the value it came to.
+        reason: String,
+    },
+    /// An instance's value for a parameter is outside its range.
+    #[error("instance `{instance}` sets `{param}` to {value}, outside {min}..={max}")]
+    ParamOutOfRange {
+        /// Full path of the instance.
+        instance: String,
+        /// The parameter.
+        param: String,
+        /// The value, as text.
+        value: String,
+        /// The lowest allowed, as text.
+        min: String,
+        /// The highest allowed, as text.
+        max: String,
+    },
+    /// A binding can't be applied: it names an element or field that isn't
+    /// there, or its expression has no finite value.
+    #[error("instance `{instance}`: binding of `{element}.{field}` {reason}")]
+    Binding {
+        /// Full path of the instance.
+        instance: String,
+        /// The element's id in the body.
+        element: String,
+        /// The field.
+        field: String,
         /// Why.
         reason: String,
     },
+    /// Instances nest deeper than [`MAX_DEPTH`].
+    #[error("instance `{instance}` is nested more than {MAX_DEPTH} levels deep")]
+    TooDeep {
+        /// Full path of the instance.
+        instance: String,
+    },
+    /// Flattening would make more than [`MAX_ELEMENTS`] elements.
+    #[error("the design flattens to more than {MAX_ELEMENTS} elements")]
+    TooLarge,
 }
+
+/// The deepest instances may nest.
+pub const MAX_DEPTH: usize = 64;
+
+/// The most elements a design may flatten to.
+pub const MAX_ELEMENTS: usize = 10_000_000;
 
 impl Circuit {
     /// Expand every instance into a flat circuit with no instances or
@@ -10542,7 +10670,7 @@ pub use circuit:: { … }
 
 pub use dc_sweep::{dc_sweep, dc_sweep_nested, DcSweepAxis, DcSweepResult, NestedDcSweepResult};
 
-pub use design::{Block, DesignError, Instance, Part, Ratings, Thermal, Variant, VariantRef};
+pub use design:: { … }
 
 pub use error::{ConfigKind, SimError, SolvePoint};
 
@@ -10738,7 +10866,7 @@ footprint = "Resistor_SMD:R_0603_1608Metric"
 ratings = { power = 0.1 }
 
 [params]
-r = { default = 10e3, range = [0, inf], unit = "ohm" }
+r = { default = 10e3, min = 1e-3, unit = "ohm" }
 
 [[body]]                  # or [variants.<name>] each with a body
 type = "resistor"
@@ -10747,12 +10875,22 @@ nodes = ["1", "2"]
 resistance = "{r}"        # read per instance when flattened
 ```
 
-Elements are written as in sindr's JSON. Any field may be `"{expr}"`,
-an expression of the block's parameters: it becomes a
-[`Binding`], and the element holds the value at
-the defaults until an instance is flattened. Unknown keys in the file's
-own tables are errors, since they are usually typos; free part data goes
-in `fields`.
+### The rules
+
+- Elements are written as in sindr's JSON. Any number field may be
+  `"{expr}"`, an expression of the block's parameters: it becomes a
+  [`Binding`], and the element holds the value at the defaults until an
+  instance is flattened. A string that really starts with `{` is written
+  `"{{…"`. Expressions inside arrays aren't read.
+- An element key the element doesn't have is an error, as is an unknown
+  key in the file's own tables, since both are usually typos. Keys
+  starting with `x-` are kept for other tools and ignored. A file of a
+  newer minor version than [`FORMAT`] may have keys this sindr doesn't
+  know; they are ignored.
+- Parameter names are identifiers, not `pi` or `time`, and unique
+  without regard to case. Defaults are finite and inside their range.
+- A variant may carry `provenance = { source = "fitted", verified =
+  "golden", note = "…" }`: see [`Provenance`].
 
 Load files into a [`Library`], later ones replacing earlier ones of the
 same name (a project's own parts over a shared set), then
@@ -10760,25 +10898,13 @@ same name (a project's own parts over a shared set), then
 into the circuit, which then stands on its own.
 
 ```rust
-/// The format versions [`Library::load_str`] reads.
-pub const FORMAT_MAJOR: u32 = 1;
+/// The newest file format this sindr reads: files of the same major
+/// version load, a newer minor one with its unknown keys ignored.
+pub const FORMAT: &str = "1.0";
 
 /// Blocks loaded from part and module files, by name.
 pub struct Library {
     blocks: BTreeMap<String, Block>,
-    provenance: BTreeMap<String, BTreeMap<String, Provenance>>,
-}
-
-/// Where a variant's model came from, as its file says.
-pub struct Provenance {
-    /// `generic`, `datasheet`, `fitted`, `vendor` or `measured`.
-    pub source: String,
-    /// `none`, `golden` (checked against ngspice) or `measured`.
-    #[serde(default = "unverified")]
-    pub verified: String,
-    /// What the model was fitted to, or anything else worth knowing.
-    #[serde(default)]
-    pub note: Option<String>,
 }
 
 /// Why a file didn't load or an instance couldn't be placed.
@@ -10787,7 +10913,7 @@ pub enum LibraryError {
     #[error("{0}")]
     Syntax(String),
     /// A format version this sindr doesn't read.
-    #[error("format `{0}`: this sindr reads format {FORMAT_MAJOR}.x")]
+    #[error("format `{0}`: this sindr reads format {FORMAT} and older 1.x")]
     Format(String),
     /// The file's content doesn't make a block.
     #[error("`{name}`: {reason}")]
@@ -10797,9 +10923,29 @@ pub enum LibraryError {
         /// Why.
         reason: String,
     },
+    /// A file or directory couldn't be read.
+    #[error("{path}: {message}")]
+    Io {
+        /// The path.
+        path: PathBuf,
+        /// The system's error.
+        message: String,
+    },
+    /// A file in [`Library::load_dir`] didn't load.
+    #[error("{path}: {error}")]
+    File {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        error: Box<LibraryError>,
+    },
     /// [`Circuit::place`] names a block the library doesn't have.
     #[error("no part or module named `{0}`")]
     Unknown(String),
+    /// [`Circuit::place`] would copy a block over a different one of the
+    /// same name already in the circuit.
+    #[error("the circuit already has a different block named `{0}`")]
+    Conflict(String),
 }
 
 impl Library {
@@ -10812,21 +10958,20 @@ impl Library {
     /// # Errors
     ///
     /// [`LibraryError`] for text that isn't a part or module file, an
-    /// unknown format version, or content that doesn't make a block: an
-    /// element that doesn't read, a binding naming no parameter, a variant
-    /// with a body and no pins in common.
+    /// unknown format version, an unknown key (a typo), or content that
+    /// doesn't make a block: an element that doesn't read, an expression
+    /// naming no parameter or with no finite value, a bad parameter
+    /// declaration, a default variant that isn't one.
     pub fn load_str(&mut self, text: &str) -> Result<String, LibraryError> { … }
 
-    /// Loads every `.toml` file under `dir` (recursively, in path order).
+    /// Loads every `.toml` file under `dir` (recursively, in path order,
+    /// not following symlinked directories), and gives their names.
     ///
     /// # Errors
     ///
-    /// As [`load_str`](Self::load_str), naming the file, or a directory or
-    /// file that can't be read.
-    pub fn load_dir(
-        &mut self,
-        dir: impl AsRef<std::path::Path>,
-    ) -> Result<Vec<String>, LibraryError> { … }
+    /// [`LibraryError::Io`] for a directory or file that can't be read, and
+    /// [`LibraryError::File`] naming the file for one that doesn't load.
+    pub fn load_dir(&mut self, dir: impl AsRef<Path>) -> Result<Vec<String>, LibraryError> { … }
 
     /// The block named `name`.
     pub fn get(&self, name: &str) -> Option<&Block> { … }
@@ -10834,7 +10979,8 @@ impl Library {
     /// Every block's name.
     pub fn names(&self) -> impl Iterator<Item = &str> { … }
 
-    /// Where `name`'s variant `variant` came from, when its file says.
+    /// Where `name`'s variant `variant` (its own body included) came
+    /// from, when its file says.
     pub fn provenance(&self, name: &str, variant: &str) -> Option<&Provenance> { … }
 }
 
@@ -10842,11 +10988,14 @@ impl Circuit {
     /// Places `instance` of a block from `library`: copies the block, and
     /// every block its variants place, into [`blocks`](Circuit::blocks),
     /// and adds the instance. The circuit then needs no library to solve.
+    /// A block the circuit already has, the same as the library's, is kept.
     ///
     /// # Errors
     ///
     /// [`LibraryError::Unknown`] for a block the library doesn't have, here
-    /// or anywhere inside.
+    /// or anywhere inside, and [`LibraryError::Conflict`] for one the
+    /// circuit already has with different content. Either way the circuit
+    /// is left as it was.
     pub fn place(&mut self, library: &Library, instance: Instance) -> Result<(), LibraryError> { … }
 }
 ```

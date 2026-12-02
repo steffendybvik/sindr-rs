@@ -193,11 +193,11 @@ fn bad_parameters_are_refused_by_name() {
     let ldo = || Instance::new("X1", "LDO-ADJ-BOARD", ["vin", "out", "gnd"]);
     assert!(matches!(
         place(ldo().with_param("vout", 20.0)),
-        DesignError::Param { ref what, .. } if what == "vout"
+        DesignError::ParamOutOfRange { ref param, .. } if param == "vout"
     ));
     assert!(matches!(
         place(ldo().with_param("iload_max", 2.0)),
-        DesignError::FinalParam { ref param, .. } if param == "iload_max"
+        DesignError::FixedParam { ref param, .. } if param == "iload_max"
     ));
     assert!(matches!(
         place(ldo().with_param("vuot", 5.0)),
@@ -205,7 +205,7 @@ fn bad_parameters_are_refused_by_name() {
     ));
     assert!(matches!(
         place(ldo().with_param_expr("vout", "v(out)")),
-        DesignError::Param { .. }
+        DesignError::ParamValue { .. }
     ));
 }
 
@@ -237,7 +237,9 @@ fn a_module_inside_a_module_takes_its_parent_parameter() {
 fn files_with_mistakes_are_refused() {
     let mut lib = Library::new();
     let typo = "format = \"1.0\"\n[part]\nname = \"X\"\npins = [\"1\"]\nfootprnt = \"0603\"\n";
-    assert!(matches!(lib.load_str(typo), Err(LibraryError::Syntax(_))));
+    assert!(
+        matches!(lib.load_str(typo), Err(LibraryError::Invalid { ref reason, .. }) if reason.contains("footprnt"))
+    );
     let future = "format = \"2.0\"\n[part]\nname = \"X\"\npins = [\"1\"]\n";
     assert!(matches!(lib.load_str(future), Err(LibraryError::Format(_))));
     let unknown_param = "format = \"1.0\"\n[part]\nname = \"X\"\npins = [\"1\", \"2\"]\n\
@@ -271,4 +273,255 @@ fn a_placed_circuit_round_trips_through_json() {
         solve_op(&back).unwrap().voltage("a"),
         solve_op(&c).unwrap().voltage("a")
     );
+}
+
+// ---- Regressions from the review of the prototype (SIN-301).
+
+fn one_resistor(extra: &str) -> String {
+    format!(
+        "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"1\", \"2\"]\n\
+         [params]\nr = {{ default = 1e3 }}\n\
+         [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"1\", \"2\"]\nresistance = \"{{r}}\"\n{extra}"
+    )
+}
+
+#[test]
+fn a_dotted_key_is_an_error_not_a_panic() {
+    let mut lib = Library::new();
+    let text = one_resistor("\"a.b\" = \"{1}\"\n");
+    assert!(lib.load_str(&text).is_err());
+}
+
+#[test]
+fn a_misspelt_element_field_is_refused() {
+    let mut lib = Library::new();
+    let text = one_resistor("resistence = 5\n");
+    let err = lib.load_str(&text).unwrap_err().to_string();
+    assert!(err.contains("resistence"), "{err}");
+    // x- keys are kept for other tools.
+    assert!(lib
+        .load_str(&one_resistor("x-note = \"hand-placed\"\n"))
+        .is_ok());
+}
+
+#[test]
+fn a_binding_on_a_field_the_element_lacks_is_refused() {
+    use sindr::design::{Binding, Block};
+    let mut c = Circuit::new("0", vec![supply("V1", "a", 1.0)]);
+    c.blocks.insert(
+        "B".into(),
+        Block {
+            ports: vec!["p".into()],
+            components: vec![resistor("R", "p", "0", 1.0)],
+            bindings: vec![Binding::new("R", "resistence", "5")],
+            ..Block::default()
+        },
+    );
+    c.instances.push(Instance::new("X1", "B", ["a"]));
+    assert!(matches!(
+        c.flatten(),
+        Err(DesignError::Binding { ref field, .. }) if field == "resistence"
+    ));
+}
+
+#[test]
+fn spice_export_carries_each_instances_values() {
+    let lib = library();
+    let mut c = Circuit::new("gnd", vec![supply("V1", "in", 5.0)]);
+    c.place(
+        &lib,
+        Instance::new("R1", "R-0603", ["in", "mid"]).with_param("r", 220.0),
+    )
+    .unwrap();
+    c.place(&lib, Instance::new("R2", "R-0603", ["mid", "gnd"]))
+        .unwrap();
+    let deck = sindr::spice::to_netlist(&c, "t").unwrap();
+    assert!(deck.contains("R1 in mid 220"), "{deck}");
+    assert!(deck.contains("R2 mid 0 10000"), "{deck}");
+    // And it reads back to the same answer.
+    let back = sindr::spice::parse_str(&deck).unwrap().circuit;
+    let v = |c: &Circuit| solve_op(c).unwrap().voltage("mid").unwrap();
+    assert!((v(&back) - v(&c)).abs() < 1e-12);
+}
+
+#[test]
+fn bad_parameter_declarations_are_refused() {
+    let mut lib = Library::new();
+    for (decl, why) in [
+        ("r = { default = 0, min = 1 }", "default outside its range"),
+        ("r = { default = 1, min = 2, max = 1 }", "min above max"),
+        ("r = { default = nan }", "not finite"),
+        ("r = { default = 1, min = nan }", "NaN bound"),
+        ("pi = { default = 1 }", "reserved"),
+        ("\"r-top\" = { default = 1 }", "isn't a name"),
+        ("r = { default = 1, finall = true }", "unknown key"),
+    ] {
+        let text = format!(
+            "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"1\", \"2\"]\n[params]\n{decl}\n\
+             [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"1\", \"2\"]\nresistance = 1\n"
+        );
+        assert!(lib.load_str(&text).is_err(), "{why}: {decl}");
+    }
+    let twice = "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"1\"]\n[params]\nR = { default = 1 }\nr = { default = 2 }\n";
+    assert!(lib.load_str(twice).is_err(), "case-only duplicates");
+    // An expression with no finite value at the defaults.
+    let text = "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"1\", \"2\"]\n\
+        [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"1\", \"2\"]\nresistance = \"{1/0}\"\n";
+    assert!(lib.load_str(text).is_err());
+}
+
+#[test]
+fn placing_over_a_different_block_of_the_same_name_is_refused() {
+    use sindr::design::Block;
+    let lib = library();
+    let mut c = Circuit::new("gnd", vec![]);
+    c.blocks.insert("R-0603".into(), Block::default());
+    let before = c.clone();
+    assert!(matches!(
+        c.place(&lib, Instance::new("R1", "R-0603", ["a", "gnd"])),
+        Err(LibraryError::Conflict(_))
+    ));
+    assert_eq!(c, before, "nothing placed");
+    // The same block again is fine.
+    let mut c = Circuit::new("gnd", vec![]);
+    c.place(&lib, Instance::new("R1", "R-0603", ["a", "gnd"]))
+        .unwrap();
+    c.place(&lib, Instance::new("R2", "R-0603", ["a", "gnd"]))
+        .unwrap();
+}
+
+#[test]
+fn a_users_own_part_data_wins_over_the_blocks() {
+    let lib = library();
+    let mut c = Circuit::new("gnd", vec![supply("V1", "a", 1.0)]);
+    c.place(&lib, Instance::new("R1", "R-0603", ["a", "gnd"]))
+        .unwrap();
+    c.parts.insert(
+        "R1".into(),
+        sindr::Part {
+            footprint: Some("Resistor_SMD:R_0805_2012Metric".into()),
+            ..Default::default()
+        },
+    );
+    let flat = c.flatten().unwrap();
+    assert_eq!(
+        flat.parts["R1"].footprint.as_deref(),
+        Some("Resistor_SMD:R_0805_2012Metric")
+    );
+}
+
+#[test]
+fn a_module_keeps_its_names_whatever_variant_is_picked() {
+    let lib = library();
+    let ids = |variant: &str| {
+        let mut c = Circuit::new("gnd", vec![supply("V1", "vin", 9.0)]);
+        c.place(
+            &lib,
+            Instance::new("X1", "LDO-ADJ-BOARD", ["vin", "out", "gnd"]).with_variant(variant),
+        )
+        .unwrap();
+        c.flatten()
+            .unwrap()
+            .components
+            .iter()
+            .map(|e| e.id().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        ids("ideal").contains(&"X1.U1".to_string()),
+        "{:?}",
+        ids("ideal")
+    );
+    assert!(ids("real").contains(&"X1.U1".to_string()));
+}
+
+#[test]
+fn deep_and_huge_designs_are_errors_not_crashes() {
+    use sindr::design::Block;
+    // A chain of 100 distinct blocks, each placing the next.
+    let mut c = Circuit::new("0", vec![supply("V1", "a", 1.0)]);
+    for k in 0..100 {
+        let inner = if k == 99 {
+            Block {
+                ports: vec!["p".into()],
+                components: vec![resistor("R", "p", "0", 1.0)],
+                ..Block::default()
+            }
+        } else {
+            Block {
+                ports: vec!["p".into()],
+                instances: vec![Instance::new("X", format!("B{}", k + 1), ["p"])],
+                ..Block::default()
+            }
+        };
+        c.blocks.insert(format!("B{k}"), inner);
+    }
+    c.instances.push(Instance::new("X0", "B0", ["a"]));
+    assert!(matches!(c.flatten(), Err(DesignError::TooDeep { .. })));
+
+    // Eight levels of ten instances each: 10^8 resistors.
+    let mut c = Circuit::new("0", vec![supply("V1", "a", 1.0)]);
+    for k in 0..8 {
+        let child = if k == 7 {
+            Block {
+                ports: vec!["p".into()],
+                components: vec![resistor("R", "p", "0", 1.0)],
+                ..Block::default()
+            }
+        } else {
+            Block {
+                ports: vec!["p".into()],
+                instances: (0..10)
+                    .map(|i| Instance::new(format!("X{i}"), format!("L{}", k + 1), ["p"]))
+                    .collect(),
+                ..Block::default()
+            }
+        };
+        c.blocks.insert(format!("L{k}"), child);
+    }
+    c.instances.push(Instance::new("X", "L0", ["a"]));
+    assert!(matches!(c.flatten(), Err(DesignError::TooLarge)));
+}
+
+#[test]
+fn instance_parameters_take_json_numbers() {
+    let json = r#"{"id": "R1", "block": "R-0603", "nodes": ["a", "b"], "params": {"r": 220, "q": "{r * 2}"}}"#;
+    let i: Instance = serde_json::from_str(json).unwrap();
+    assert_eq!(i.params["r"], sindr::ParamValue::Number(220.0));
+    assert_eq!(i.params["q"], sindr::ParamValue::Expr("{r * 2}".into()));
+}
+
+#[test]
+fn provenance_survives_placing_and_json() {
+    let lib = library();
+    let p = lib.provenance("D-SS-100V", "fitted").unwrap();
+    assert_eq!(p.source, sindr::ModelSource::Fitted);
+    assert_eq!(p.verified, sindr::Verification::Golden);
+    let mut c = Circuit::new("gnd", vec![]);
+    c.place(&lib, Instance::new("D1", "D-SS-100V", ["a", "gnd"]))
+        .unwrap();
+    let back: Circuit = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    let block = &back.blocks["D-SS-100V"];
+    assert_eq!(block.variant("fitted").unwrap().provenance, Some(p));
+}
+
+#[test]
+fn a_newer_minor_version_loads_with_its_new_keys_ignored() {
+    let mut lib = Library::new();
+    let text =
+        one_resistor("").replace("format = \"1.0\"", "format = \"1.9\"") + "\n[derived]\nq = 1\n";
+    assert!(lib.load_str(&text).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn load_dir_doesnt_loop_on_a_symlink_back_up() {
+    let dir = std::env::temp_dir().join(format!("sindr-lib-loop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.toml"), one_resistor("")).unwrap();
+    std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+    let mut lib = Library::new();
+    assert_eq!(lib.load_dir(&dir).unwrap(), vec!["P".to_string()]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

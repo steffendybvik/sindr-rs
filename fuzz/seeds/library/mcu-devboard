@@ -1,0 +1,27 @@
+# A made-up MCU board: USB in, its own LDO module, two GPIOs.
+format = "1.0"
+
+[module]
+name = "MCU-DEVBOARD"
+description = "MCU dev board: USB 5 V in, LDO, two GPIOs broken out"
+pins = ["VBUS", "VDD", "GND", "GPIO0", "GPIO1"]
+
+[params]
+vdd = { default = 3.3, min = 1.8, max = 3.6, unit = "V" }
+
+[[instances]]
+id = "XLDO"
+block = "LDO-ADJ-BOARD"
+nodes = ["VBUS", "VDD", "GND"]
+params = { vout = "{vdd}" }
+
+[[body]]
+type = "digital_pin"
+id = "P0"
+nodes = ["GPIO0", "VDD", "GND"]
+mode = "push_pull"
+level = true
+[[body]]
+type = "digital_pin"
+id = "P1"
+nodes = ["GPIO1", "VDD", "GND"]

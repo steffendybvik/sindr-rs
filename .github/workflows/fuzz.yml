@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   parse:
-    name: fuzz the SPICE and expression parsers and the import API
+    name: fuzz the SPICE and expression parsers, the import API and the part loader
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -41,6 +41,13 @@ jobs:
           cp seeds/import/* corpus/import/
           cargo +nightly fuzz run import corpus/import -- \
             -max_total_time=300 -max_len=512 -timeout=20
+      - name: Run the part and module loader for five minutes
+        working-directory: fuzz
+        run: |
+          mkdir -p corpus/library
+          cp seeds/library/* corpus/library/
+          cargo +nightly fuzz run library corpus/library -- \
+            -max_total_time=300 -max_len=4096 -timeout=20
       - name: Keep the crashing input
         if: failure()
         uses: actions/upload-artifact@v4

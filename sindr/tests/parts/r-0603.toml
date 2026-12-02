@@ -10,7 +10,7 @@ fields = { tolerance = "1 %" }
 ratings = { power = 0.1, voltage = 50 }
 
 [params]
-r = { default = 10e3, range = [1e-3, 1e9], unit = "ohm" }
+r = { default = 10e3, min = 1e-3, max = 1e9, unit = "ohm" }
 
 [[body]]
 type = "resistor"
