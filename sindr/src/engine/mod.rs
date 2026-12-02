@@ -8,6 +8,8 @@ pub(crate) mod csv;
 pub(crate) mod device_params;
 pub(crate) mod integration;
 // Public only through the unstable `internals` feature's re-export.
+#[cfg(test)]
+pub(crate) mod conformance_tests;
 pub mod mna;
 pub(crate) mod newton_raphson;
 pub(crate) mod node_map;
