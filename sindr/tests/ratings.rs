@@ -150,7 +150,10 @@ fn start_up_overload_reports_its_window() {
     assert_eq!(r1.status, RatingStatus::Exceeded);
     // It crosses 1 W during the 0.1 µs edge, where V reaches √10 V.
     let first = r1.first_exceeded.unwrap();
-    assert!((1e-5..1e-5 + 1e-7).contains(&first), "first over at {first}");
+    assert!(
+        (1e-5..1e-5 + 1e-7).contains(&first),
+        "first over at {first}"
+    );
     let window = 100e-6 / 2.0 * 10f64.ln();
     let over = r1.exceeded_for.unwrap();
     assert!(
@@ -216,7 +219,10 @@ fn led_without_a_resistor_fails_from_the_edge() {
     assert_eq!(d1.status, RatingStatus::Exceeded);
     // Over within the 1 µs edge, then for the 0.9 ms that follow.
     let first = d1.first_exceeded.unwrap();
-    assert!((1e-4..1e-4 + 1e-6).contains(&first), "first over at {first}");
+    assert!(
+        (1e-4..1e-4 + 1e-6).contains(&first),
+        "first over at {first}"
+    );
     let over = d1.exceeded_for.unwrap();
     assert!((over - (1e-3 - first)).abs() < 1e-9, "over for {over}");
 }
