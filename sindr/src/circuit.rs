@@ -416,6 +416,51 @@ impl FerriteBeadParams {
     }
 }
 
+/// Writes [`CircuitElement`] from its one list of variants, and from that
+/// list `From<Element> for CircuitElement` for each, so a
+/// [`CircuitBuilder`](crate::CircuitBuilder) takes any of them, and
+/// `device`/`device_mut`. A new element is a variant here and its file in
+/// [`crate::element`].
+macro_rules! circuit_elements {
+    (
+        $(#[$meta:meta])*
+        pub enum CircuitElement {
+            $($(#[$vmeta:meta])* $variant:ident($ty:ident),)*
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum CircuitElement {
+            $($(#[$vmeta])* $variant($ty),)*
+        }
+
+        $(
+            impl From<$ty> for CircuitElement {
+                fn from(element: $ty) -> Self {
+                    CircuitElement::$variant(element)
+                }
+            }
+        )*
+
+        impl CircuitElement {
+            /// The element's [`Device`](crate::element::Device).
+            pub(crate) fn device(&self) -> &dyn crate::element::Device {
+                match self {
+                    $(CircuitElement::$variant(d) => d,)*
+                }
+            }
+
+            /// The element's [`Device`](crate::element::Device), for renaming
+            /// its id and nets.
+            pub(crate) fn device_mut(&mut self) -> &mut dyn crate::element::Device {
+                match self {
+                    $(CircuitElement::$variant(d) => d,)*
+                }
+            }
+        }
+    };
+}
+
+circuit_elements! {
 /// A single circuit component.
 ///
 /// Each variant carries an `id` (unique per circuit, used to look up results)
@@ -618,62 +663,7 @@ pub enum CircuitElement {
     #[cfg_attr(feature = "serde", serde(rename = "logic_gate"))]
     LogicGate(LogicGate),
 }
-
-/// `From<Element> for CircuitElement` for each element type named, so a
-/// [`CircuitBuilder`](crate::CircuitBuilder) takes any of them.
-macro_rules! element_from {
-    ($($variant:ident),* $(,)?) => {
-        $(
-            impl From<$variant> for CircuitElement {
-                fn from(element: $variant) -> Self {
-                    CircuitElement::$variant(element)
-                }
-            }
-        )*
-    };
 }
-
-element_from!(
-    Resistor,
-    VoltageSource,
-    CurrentSource,
-    Switch,
-    Capacitor,
-    Battery,
-    Inductor,
-    Diode,
-    Led,
-    Bjt,
-    Mosfet,
-    Jfet,
-    Vcvs,
-    Vccs,
-    Ccvs,
-    Cccs,
-    Pushbutton,
-    Relay,
-    Photoresistor,
-    Potentiometer,
-    ZenerDiode,
-    OpAmp,
-    Comparator,
-    SchottkyDiode,
-    Thermistor,
-    Photodiode,
-    Varactor,
-    Igbt,
-    Transformer,
-    Fuse,
-    VoltageRegulator,
-    SwitchingRegulator,
-    SwitchSpdt,
-    Crystal,
-    FerriteBead,
-    Behavioural,
-    DigitalPin,
-    DcMotor,
-    LogicGate,
-);
 
 impl CircuitElement {
     /// Returns a reference to the node array for this component.
