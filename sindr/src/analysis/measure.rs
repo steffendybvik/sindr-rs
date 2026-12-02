@@ -1551,6 +1551,8 @@ mod tests {
                 limit: None,
                 worst: None,
                 time: None,
+                first_exceeded: None,
+                exceeded_for: None,
                 margin_percent: None,
                 status: crate::RatingStatus::Unverified,
             }],
@@ -1840,6 +1842,8 @@ mod tests {
             limit: Some(1.0),
             worst: Some(0.5),
             time: None,
+            first_exceeded: None,
+            exceeded_for: None,
             margin_percent: Some(50.0),
             status: crate::RatingStatus::Within,
         };

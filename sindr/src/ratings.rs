@@ -6,7 +6,9 @@
 //! component id in [`Circuit::parts`]). It looks at the DC operating point,
 //! or at every step of a transient, since peaks (inrush, inductive
 //! kickback, start-up) are what kill parts. For each part and rating it
-//! reports the worst value, when it happened, the limit and the margin left.
+//! reports the worst value, when it happened, the limit and the margin left,
+//! and in a transient when the value first went over the limit and for how
+//! long in all ([`RatingCheck::first_exceeded`], [`RatingCheck::exceeded_for`]).
 //!
 //! Each component kind has ratings it needs, which are checked whether set
 //! or not. A needed rating that isn't set comes back
@@ -202,6 +204,16 @@ pub struct RatingCheck {
     pub worst: Option<f64>,
     /// When the worst value happened (s). `None` for a DC operating point.
     pub time: Option<f64>,
+    /// When the value first went over the limit (s), interpolated between
+    /// timesteps. `None` for a DC operating point, or when it never did.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub first_exceeded: Option<f64>,
+    /// How long the value was over the limit in all (s), interpolated
+    /// between timesteps: a part over its rating only while a capacitor
+    /// charges reports that window. `None` for a DC operating point, or
+    /// when the part has no limit or can't be measured.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub exceeded_for: Option<f64>,
     /// Margin left, as a percentage of the limit: `100·(limit − worst)/limit`.
     /// Negative when exceeded; `None` when unverified.
     pub margin_percent: Option<f64>,
@@ -388,16 +400,11 @@ pub fn check_ratings(
             if limit.is_none() && !needed {
                 continue;
             }
-            let mut worst: Option<(f64, Option<f64>)> = None;
-            for sample in &samples {
+            let values = samples.iter().filter_map(|sample| {
                 let port = sample.ports.get(id).copied();
-                if let Some(value) = measure(element, kind, port, sample) {
-                    if worst.is_none_or(|(w, _)| value > w) {
-                        worst = Some((value, sample.time));
-                    }
-                }
-            }
-            checks.push(judge(id, kind, limit, worst));
+                measure(element, kind, port, sample).map(|v| (sample.time, v))
+            });
+            checks.push(judge(id, kind, limit, &Track::of(values, limit)));
         }
     }
     checks.extend(port_checks(&flat, &samples));
@@ -422,8 +429,7 @@ fn port_checks(flat: &Circuit, samples: &[Sample<'_>]) -> Vec<RatingCheck> {
         .into_iter()
         .map(|(port, pins)| {
             let limit = flat.parts.get(port).and_then(|p| p.ratings.current);
-            let mut worst: Option<(f64, Option<f64>)> = None;
-            for sample in samples {
+            let values = samples.iter().filter_map(|sample| {
                 let (mut sourced, mut sunk) = (0.0, 0.0);
                 for pin in &pins {
                     if let Some(r) = sample.ports.get(pin) {
@@ -433,21 +439,65 @@ fn port_checks(flat: &Circuit, samples: &[Sample<'_>]) -> Vec<RatingCheck> {
                     }
                 }
                 let value = f64::max(sourced, sunk);
-                if value.is_finite() && worst.is_none_or(|(w, _)| value > w) {
-                    worst = Some((value, sample.time));
-                }
-            }
-            judge(port, RatingKind::Current, limit, worst)
+                value.is_finite().then_some((sample.time, value))
+            });
+            judge(port, RatingKind::Current, limit, &Track::of(values, limit))
         })
         .collect()
 }
 
-fn judge(
-    part: &str,
-    rating: RatingKind,
-    limit: Option<f64>,
+/// A rating's value over the samples: its worst, and when and for how long
+/// it was over the limit.
+#[derive(Default)]
+struct Track {
     worst: Option<(f64, Option<f64>)>,
-) -> RatingCheck {
+    first_exceeded: Option<f64>,
+    exceeded_for: Option<f64>,
+}
+
+impl Track {
+    /// `values` are `(time, value)` in time order; `time` is `None` for DC.
+    fn of(values: impl Iterator<Item = (Option<f64>, f64)>, limit: Option<f64>) -> Track {
+        let mut track = Track::default();
+        let mut last: Option<(f64, f64)> = None;
+        for (time, value) in values {
+            if track.worst.is_none_or(|(w, _)| value > w) {
+                track.worst = Some((value, time));
+            }
+            let (Some(t), Some(limit)) = (time, limit) else {
+                continue;
+            };
+            let over = track.exceeded_for.get_or_insert(0.0);
+            match last {
+                // The value moves linearly between steps: the part of the
+                // step above the limit, and where it crosses into it.
+                Some((t0, v0)) => {
+                    let (a, b) = (v0 - limit, value - limit);
+                    let entered = if a > 0.0 && b > 0.0 {
+                        *over += t - t0;
+                        None
+                    } else if a > 0.0 || b > 0.0 {
+                        let cross = t0 + (t - t0) * a / (a - b);
+                        *over += if b > 0.0 { t - cross } else { cross - t0 };
+                        (b > 0.0).then_some(cross)
+                    } else {
+                        None
+                    };
+                    if track.first_exceeded.is_none() {
+                        track.first_exceeded = entered.or((a > 0.0).then_some(t0));
+                    }
+                }
+                None if value > limit => track.first_exceeded = Some(t),
+                None => {}
+            }
+            last = Some((t, value));
+        }
+        track
+    }
+}
+
+fn judge(part: &str, rating: RatingKind, limit: Option<f64>, track: &Track) -> RatingCheck {
+    let worst = track.worst;
     let (status, margin_percent) = match (limit, worst) {
         (Some(limit), Some((value, _))) if limit > 0.0 => {
             let status = if value > limit {
@@ -468,6 +518,8 @@ fn judge(
         limit,
         worst: worst.map(|(w, _)| w),
         time: worst.and_then(|(_, t)| t),
+        first_exceeded: track.first_exceeded,
+        exceeded_for: track.exceeded_for,
         margin_percent,
         status,
     }
