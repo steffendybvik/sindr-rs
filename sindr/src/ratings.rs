@@ -34,6 +34,16 @@
 //! for the port limits the sum over its pins, as a datasheet limits the
 //! current a port sources and sinks.
 //!
+//! A part placed from a block (a part or module file, see
+//! [`library`](crate::library)) is checked whatever variant it picked:
+//! its ratings against its primary element (the one carrying the
+//! instance's id), its [`limits`](crate::Part::limits) against its pins (a
+//! voltage between two pins, the current into one, read through a 0 V
+//! sense source named `X1.~PIN`, or the whole part's dissipation), with
+//! [`RatingCheck::on`] naming the pins. A pin limit stands in for the
+//! primary's own unset rating of the same kind. A placed part whose data
+//! gives nothing to check is reported once, unverified.
+//!
 //! A part with [`Thermal`](crate::Thermal) data also needs `tj_max`, checked
 //! against the junction temperature self-heating reports. Without thermal
 //! data there is no junction temperature, so a `tj_max` is unverified.
@@ -74,7 +84,7 @@
 use std::collections::HashMap;
 
 use crate::circuit::{Circuit, CircuitElement};
-use crate::design::Ratings;
+use crate::design::{LimitKind, Placed, Ratings};
 use crate::element::DigitalPin;
 use crate::error::SimError;
 use crate::handle::NodeId;
@@ -219,6 +229,15 @@ pub struct RatingCheck {
     pub margin_percent: Option<f64>,
     /// Within, exceeded or unverified.
     pub status: RatingStatus,
+    /// For a part's [`Limit`](crate::design::Limit): the pins it was
+    /// measured on (`"VCC-GND"`, `"OUT1"`), and `min` for a lowest-value
+    /// limit, whose `limit` and `worst` are then the lowest allowed and seen.
+    /// `None` for an element's own rating.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub on: Option<String>,
 }
 
 /// Every rating checked on every part, in circuit order.
@@ -364,7 +383,7 @@ pub fn check_ratings(
     circuit: &Circuit,
     result: &SimulationResult,
 ) -> Result<RatingsReport, SimError> {
-    let flat = circuit.flattened()?;
+    let (flat, placed) = circuit.flattened_placed()?;
     let samples: Vec<Sample<'_>> = match &result.transient {
         Some(tran) => tran
             .timesteps
@@ -400,6 +419,11 @@ pub fn check_ratings(
             if limit.is_none() && !needed {
                 continue;
             }
+            // A part's pin limits stand in for its primary element's own
+            // ratings of the same kind: no unverified check beside them.
+            if limit.is_none() && covered(&placed, id, kind) {
+                continue;
+            }
             let values = samples.iter().filter_map(|sample| {
                 let port = sample.ports.get(id).copied();
                 measure(element, kind, port, sample).map(|v| (sample.time, v))
@@ -408,6 +432,7 @@ pub fn check_ratings(
         }
     }
     checks.extend(port_checks(&flat, &samples));
+    checks.extend(placed_checks(&flat, &placed, &samples));
     Ok(RatingsReport { checks })
 }
 
@@ -444,6 +469,121 @@ fn port_checks(flat: &Circuit, samples: &[Sample<'_>]) -> Vec<RatingCheck> {
             judge(port, RatingKind::Current, limit, &Track::of(values, limit))
         })
         .collect()
+}
+
+/// Whether a part placed at `id` has a pin limit of `kind`'s sort.
+fn covered(placed: &[Placed], id: &str, kind: RatingKind) -> bool {
+    placed.iter().filter(|p| p.path == id).any(|p| {
+        p.part.limits.iter().any(|l| {
+            matches!(
+                (l.kind, kind),
+                (LimitKind::Voltage, RatingKind::Voltage)
+                    | (LimitKind::Current, RatingKind::Current)
+                    | (LimitKind::Power, RatingKind::Power)
+            )
+        })
+    })
+}
+
+/// Each placed part's own checks: its pin limits, its junction against
+/// `tj_max` when its thermal path heats the whole part, and an unverified
+/// check for a part whose data gives nothing to check, so a part is never
+/// silently left out.
+fn placed_checks(flat: &Circuit, placed: &[Placed], samples: &[Sample<'_>]) -> Vec<RatingCheck> {
+    let mut checks = Vec::new();
+    for p in placed {
+        // A part whose primary carries its id is checked as that element.
+        let has_element = flat.components.iter().any(|e| e.id() == p.path);
+        let members: Vec<&str> = flat
+            .components
+            .iter()
+            .map(CircuitElement::id)
+            .filter(|id| {
+                id.strip_prefix(p.path.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                    && !p.sense.values().any(|s| s == id)
+            })
+            .collect();
+        let volts = |sample: &Sample<'_>, net: &str| -> Option<f64> {
+            match sample.voltages.get(net) {
+                Some(&v) => Some(v),
+                None if net == flat.ground_node => Some(0.0),
+                None => None,
+            }
+        };
+        for limit in &p.part.limits {
+            let (rating, on) = match limit.kind {
+                LimitKind::Voltage => (RatingKind::Voltage, limit.pins.join("-")),
+                LimitKind::Current => (RatingKind::Current, limit.pins[0].clone()),
+                LimitKind::Power => (RatingKind::Power, "part".to_string()),
+            };
+            let value = |sample: &Sample<'_>| -> Option<f64> {
+                match limit.kind {
+                    LimitKind::Voltage => {
+                        let a = volts(sample, &p.nets[&limit.pins[0]])?;
+                        let b = volts(sample, &p.nets[&limit.pins[1]])?;
+                        Some(a - b)
+                    }
+                    LimitKind::Current => {
+                        let sense = p.sense.get(&limit.pins[0])?;
+                        sample
+                            .ports
+                            .get(sense.as_str())
+                            .map(|r| r.current_through.abs())
+                    }
+                    _ => Some(
+                        members
+                            .iter()
+                            .filter_map(|id| sample.ports.get(id).map(|r| r.power))
+                            .sum(),
+                    ),
+                }
+            };
+            let label = |suffix: &str| {
+                let text = format!("{on}{suffix}");
+                (!text.is_empty()).then_some(text)
+            };
+            if limit.max.is_some() || limit.min.is_none() {
+                let values = samples
+                    .iter()
+                    .filter_map(|s| value(s).filter(|v| v.is_finite()).map(|v| (s.time, v)));
+                let mut check = judge(&p.path, rating, limit.max, &Track::of(values, limit.max));
+                check.on = label("");
+                checks.push(check);
+            }
+            if let Some(min) = limit.min {
+                // The lowest value, checked as the highest of its negative.
+                let values = samples
+                    .iter()
+                    .filter_map(|s| value(s).filter(|v| v.is_finite()).map(|v| (s.time, -v)));
+                let mut check = judge(&p.path, rating, Some(-min), &Track::of(values, Some(-min)));
+                check.limit = Some(min);
+                check.worst = check.worst.map(|w| -w);
+                check.margin_percent = None;
+                check.on = label(" min");
+                checks.push(check);
+            }
+        }
+        let heated = p.part.thermal.is_some();
+        if heated && !has_element {
+            let limit = p.part.ratings.tj_max;
+            let values = samples.iter().filter_map(|s| {
+                s.junction_temperatures
+                    .get(p.path.as_str())
+                    .map(|&t| (s.time, t))
+            });
+            checks.push(judge(
+                &p.path,
+                RatingKind::Tj,
+                limit,
+                &Track::of(values, limit),
+            ));
+        }
+        if !has_element && !heated && p.part.limits.is_empty() {
+            checks.push(judge(&p.path, RatingKind::Power, None, &Track::default()));
+        }
+    }
+    checks
 }
 
 /// A rating's value over the samples: its worst, and when and for how long
@@ -522,5 +662,6 @@ fn judge(part: &str, rating: RatingKind, limit: Option<f64>, track: &Track) -> R
         exceeded_for: track.exceeded_for,
         margin_percent,
         status,
+        on: None,
     }
 }

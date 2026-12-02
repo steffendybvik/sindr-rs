@@ -41,6 +41,12 @@
 //!   electrical type ([`PinKind`](crate::design::PinKind)). The names are
 //!   the block's ports. An instance in a module binds nets by position
 //!   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`).
+//! - `limits` are absolute maximums on the part's pins, as an IC's
+//!   datasheet writes them: `{ kind = "voltage", pins = ["VCC", "GND"], max
+//!   = 32 }`, `{ kind = "current", pin = "OUT1", max = 0.04 }`, `{ kind =
+//!   "power", max = 0.83 }`, each with `min`, `max` or both. They hold
+//!   whatever variant is picked. A part's `thermal` heats every element in
+//!   it as one junction.
 //! - Parameter names are identifiers, not `pi` or `time`, and unique
 //!   without regard to case. Defaults are finite and inside their range.
 //! - Everything inside an instance is named under it (`X1.U1`), except
@@ -63,8 +69,8 @@ use serde::Deserialize;
 
 use crate::circuit::{Circuit, CircuitElement};
 use crate::design::{
-    check_params, eval_param, Binding, Block, BlockParam, Instance, ParamValue, Part, Pin,
-    Provenance, Ratings, Thermal, Variant,
+    check_params, eval_param, Binding, Block, BlockParam, Instance, Limit, LimitKind, ParamValue,
+    Part, Pin, Provenance, Ratings, Thermal, Variant,
 };
 
 /// The newest file format this sindr reads: files of the same major
@@ -181,8 +187,25 @@ struct Header {
     ratings: Ratings,
     #[serde(default)]
     thermal: Option<Thermal>,
+    #[serde(default)]
+    limits: Vec<LimitFile>,
     #[serde(flatten)]
     extra: BTreeMap<String, toml::Value>,
+}
+
+/// A limit as a file writes it: `pins = ["VCC", "GND"]`, or `pin = "OUT1"`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitFile {
+    kind: LimitKind,
+    #[serde(default)]
+    pins: Vec<String>,
+    #[serde(default)]
+    pin: Option<String>,
+    #[serde(default)]
+    min: Option<f64>,
+    #[serde(default)]
+    max: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -289,6 +312,21 @@ impl Library {
             }
         }
         let ports: Vec<String> = pins.iter().map(|p| p.name.clone()).collect();
+        let mut limits = Vec::new();
+        for l in header.limits {
+            let mut limit = match l.kind {
+                LimitKind::Voltage => Limit::voltage("", "", 0.0),
+                LimitKind::Current => Limit::current("", 0.0),
+                _ => Limit::power(0.0),
+            };
+            limit.pins = l.pins.into_iter().chain(l.pin).collect();
+            limit.min = l.min;
+            limit.max = l.max;
+            if let Some(reason) = limit.problem(&ports) {
+                return Err(invalid(format!("a limit {reason}")));
+            }
+            limits.push(limit);
+        }
         // Names alone (`pins = ["A", "K"]`) are ports, not physical pins.
         let physical = pins.iter().any(|p| !p.numbers.is_empty());
         if strict {
@@ -407,6 +445,7 @@ impl Library {
                 ratings: header.ratings,
                 thermal: header.thermal,
                 pins: if physical { pins } else { Vec::new() },
+                limits,
                 ..Part::default()
             }),
         };
