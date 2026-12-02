@@ -4,9 +4,10 @@
 #![cfg(feature = "serde")]
 
 use serde_json::{json, Value};
-use sindr::element::DcMotorParams;
+use sindr::element::{DcMotorParams, Mosfet};
 use sindr::{solve_op, Circuit, CircuitElement, CrystalParams, FerriteBeadParams};
 use sindr_devices::battery::BatteryParams;
+use sindr_devices::mosfet::{MosfetKind, MosfetParams};
 
 /// The element under test, with only its defining fields. Its terminals are
 /// on `a` (driven at 5 V by `V0`), `b`, `c` and `d` (each 10 kΩ to ground
@@ -126,6 +127,10 @@ fn a_pmos_without_params_is_off_at_zero_gate_drive() {
         unreachable!()
     };
     assert!(m.params.vto < 0.0, "vto {}", m.params.vto);
+    // The same part `Mosfet::new` builds in Rust.
+    let built = Mosfet::new("M1", ["g".into(), "d".into(), "s".into()], MosfetKind::Pmos);
+    assert_eq!(*m, built);
+    assert_eq!(built.params, MosfetParams::default_pmos());
     let op = solve_op(&circuit).unwrap();
     assert!(
         op.node_voltages["d"] < 1e-3,
