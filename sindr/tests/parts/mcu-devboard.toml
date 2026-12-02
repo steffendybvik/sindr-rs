@@ -12,7 +12,7 @@ vdd = { default = 3.3, min = 1.8, max = 3.6, unit = "V" }
 [[instances]]
 id = "XLDO"
 block = "LDO-ADJ-BOARD"
-nodes = ["VBUS", "VDD", "GND"]
+nets = { VIN = "VBUS", VOUT = "VDD", GND = "GND" }
 params = { vout = "{vdd}" }
 
 [[body]]

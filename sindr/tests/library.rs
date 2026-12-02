@@ -13,7 +13,7 @@ fn library() -> Library {
     let names = lib
         .load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/parts"))
         .unwrap();
-    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!(names.len(), 5, "{names:?}");
     lib
 }
 
@@ -524,4 +524,125 @@ fn load_dir_doesnt_loop_on_a_symlink_back_up() {
     let mut lib = Library::new();
     assert_eq!(lib.load_dir(&dir).unwrap(), vec!["P".to_string()]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- Pins (SIN-304).
+
+#[test]
+fn a_tab_is_a_second_number_on_its_pin_and_instances_bind_by_name() {
+    let lib = library();
+    let part = lib.get("LDO-3V3-SOT223").unwrap().part.as_ref().unwrap();
+    let vout = part.pins.iter().find(|p| p.name == "VOUT").unwrap();
+    assert_eq!(vout.numbers, ["2", "4"]);
+    assert_eq!(vout.kind, sindr::PinKind::PowerOut);
+    // By name, in any order: what an editor has.
+    let mut c = Circuit::new(
+        "gnd",
+        vec![
+            supply("V1", "vbus", 5.0),
+            resistor("RL", "3v3", "gnd", 33.0),
+        ],
+    );
+    c.place(
+        &lib,
+        Instance::named(
+            "U1",
+            "LDO-3V3-SOT223",
+            [("VOUT", "3v3"), ("VIN", "vbus"), ("GND", "gnd")],
+        ),
+    )
+    .unwrap();
+    let op = solve_op(&c).unwrap();
+    assert!((op.voltage("3v3").unwrap() - 3.3).abs() < 1e-3);
+    // Names only (`pins = ["A", "K"]`) are ports, not physical pins.
+    assert!(lib
+        .get("D-SS-100V")
+        .unwrap()
+        .part
+        .as_ref()
+        .unwrap()
+        .pins
+        .is_empty());
+}
+
+#[test]
+fn binding_by_name_is_checked() {
+    let lib = library();
+    let place = |x: Instance| {
+        let mut c = Circuit::new("gnd", vec![supply("V1", "vbus", 5.0)]);
+        c.place(&lib, x).unwrap();
+        design_error(solve_op(&c).unwrap_err())
+    };
+    let ldo = "LDO-3V3-SOT223";
+    assert!(matches!(
+        place(Instance::named("U1", ldo, [("VIN", "vbus"), ("GND", "gnd")])),
+        DesignError::PinBinding { ref reason, .. } if reason.contains("VOUT")
+    ));
+    assert!(matches!(
+        place(Instance::named("U1", ldo, [("VIN", "vbus"), ("VOUT", "o"), ("GND", "gnd"), ("TAB", "o")])),
+        DesignError::PinBinding { ref reason, .. } if reason.contains("TAB")
+    ));
+    let mut both = Instance::named("U1", ldo, [("VIN", "vbus"), ("VOUT", "o"), ("GND", "gnd")]);
+    both.nodes = vec!["vbus".into(), "o".into(), "gnd".into()];
+    assert!(matches!(place(both), DesignError::PinBinding { .. }));
+}
+
+#[test]
+fn pin_numbers_and_names_must_be_unique() {
+    let mut lib = Library::new();
+    let file = |pins: &str| {
+        format!(
+            "format = \"1.0\"\n[part]\nname = \"P\"\npins = {pins}\n\
+             [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"A\", \"B\"]\nresistance = 1\n"
+        )
+    };
+    let ok = file(r#"[{ name = "A", numbers = ["1"] }, { name = "B", numbers = ["2", "3"] }]"#);
+    assert!(lib.load_str(&ok).is_ok());
+    let twice = file(r#"[{ name = "A", numbers = ["1"] }, { name = "B", numbers = ["1"] }]"#);
+    assert!(lib.load_str(&twice).is_err());
+    let same = file(r#"[{ name = "A", numbers = ["1"] }, { name = "A", numbers = ["2"] }]"#);
+    assert!(lib.load_str(&same).is_err());
+    let bad_type = file(r#"[{ name = "A", type = "powerin" }, "B"]"#);
+    assert!(lib.load_str(&bad_type).is_err());
+}
+
+#[test]
+fn named_bindings_round_trip_and_export() {
+    let lib = library();
+    let mut c = Circuit::new(
+        "gnd",
+        vec![
+            supply("V1", "vbus", 5.0),
+            resistor("RL", "3v3", "gnd", 33.0),
+        ],
+    );
+    c.place(
+        &lib,
+        Instance::named(
+            "U1",
+            "LDO-3V3-SOT223",
+            [("VIN", "vbus"), ("VOUT", "3v3"), ("GND", "gnd")],
+        ),
+    )
+    .unwrap();
+    let back: Circuit = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(back, c);
+    // A regulator has no SPICE primitive, so export a resistor bound by name.
+    let mut r = Circuit::new("gnd", vec![supply("V1", "a", 5.0)]);
+    r.place(
+        &lib,
+        Instance::named("R1", "R-0603", [("2", "b"), ("1", "a")]).with_param("r", 1e3),
+    )
+    .unwrap();
+    r.place(
+        &lib,
+        Instance::named("R2", "R-0603", [("1", "b"), ("2", "gnd")]).with_param("r", 4e3),
+    )
+    .unwrap();
+    let deck = sindr::spice::to_netlist(&r, "t").unwrap();
+    let parsed = sindr::spice::parse_str(&deck).unwrap().circuit;
+    assert!(
+        (solve_op(&parsed).unwrap().voltage("b").unwrap() - 4.0).abs() < 1e-9,
+        "{deck}"
+    );
 }

@@ -6299,6 +6299,14 @@ pub struct Instance {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub params: BTreeMap<String, ParamValue>,
+    /// The caller's nets by the block's port (pin) name, instead of
+    /// [`nodes`](Self::nodes) by position: every port bound once. An
+    /// instance uses one or the other.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub nets: BTreeMap<String, String>,
 }
 
 /// An instance's value for a block parameter: a number, or an expression
@@ -6318,6 +6326,28 @@ impl Instance {
         block: impl Into<String>,
         nodes: impl IntoIterator<Item = S>,
     ) -> Self { … }
+
+    /// An instance of `block` with nets bound to its ports by name:
+    /// `[("VIN", "vbus"), ("VOUT", "3v3"), ("GND", "gnd")]`.
+    pub fn named<P: Into<String>, N: Into<String>>(
+        id: impl Into<String>,
+        block: impl Into<String>,
+        nets: impl IntoIterator<Item = (P, N)>,
+    ) -> Self { … }
+
+    /// The nets bound to `block`'s ports, in port order: [`nodes`](Self::nodes),
+    /// or [`nets`](Self::nets) read by port name.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::PinBinding`] for an instance with both, a port
+    /// [`nets`](Self::nets) leaves unbound or a name that isn't a port, and
+    /// [`DesignError::PortCount`] for the wrong number of `nodes`.
+    pub fn bound_nets<'a>(
+        &'a self,
+        block: &Block,
+        path: &str,
+    ) -> Result<Vec<&'a str>, DesignError> { … }
 
     /// This instance, setting the block's parameter `name` to `value`.
     pub fn with_param(mut self, name: impl Into<String>, value: f64) -> Self { … }
@@ -6472,6 +6502,60 @@ pub struct Part {
     /// the power it dissipates; see [`Thermal`].
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub thermal: Option<Thermal>,
+    /// The part's physical pins: each a name (a port of its block), the
+    /// datasheet numbers that carry it (a tab and its pin, two GND
+    /// terminals) and its electrical type.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub pins: Vec<Pin>,
+}
+
+/// A physical pin of a part: [`Part::pins`].
+pub struct Pin {
+    /// Its name, as the datasheet gives it, and the block's port.
+    pub name: String,
+    /// The package's pin numbers that carry it (`["2", "4"]` for a
+    /// regulator's output and tab).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub numbers: Vec<String>,
+    /// Its electrical type, for an editor's checks. The solver ignores it.
+    #[cfg_attr(feature = "serde", serde(default, rename = "type"))]
+    pub kind: PinKind,
+}
+
+impl Pin {
+    /// Pin `name` on package pins `numbers`, of type `kind`.
+    pub fn new<S: Into<String>>(
+        name: impl Into<String>,
+        numbers: impl IntoIterator<Item = S>,
+        kind: PinKind,
+    ) -> Self { … }
+}
+
+/// A pin's electrical type, as a schematic editor's checks use it.
+pub enum PinKind {
+    /// A resistor's or capacitor's terminal: no direction.
+    #[default]
+    Passive,
+    /// An input.
+    Input,
+    /// An output.
+    Output,
+    /// Either way.
+    Bidirectional,
+    /// A supply input.
+    PowerIn,
+    /// A supply output.
+    PowerOut,
+    /// An open-collector or open-drain output.
+    OpenCollector,
+    /// Not connected inside.
+    NoConnect,
 }
 
 /// A part's thermal path to ambient, for self-heating.
@@ -6714,6 +6798,17 @@ pub enum DesignError {
         /// The field.
         field: String,
         /// Why.
+        reason: String,
+    },
+    /// An instance binding nets by pin name names a pin the block doesn't
+    /// have, leaves one unbound, or also binds by position.
+    #[error("instance `{instance}` of block `{block}` {reason}")]
+    PinBinding {
+        /// Full path of the instance.
+        instance: String,
+        /// The block it places.
+        block: String,
+        /// What is wrong.
         reason: String,
     },
     /// Instances nest deeper than [`MAX_DEPTH`].
@@ -10861,7 +10956,7 @@ format = "1.0"
 
 [part]                    # or [module]
 name = "R-0603"
-pins = ["1", "2"]
+pins = [{ name = "1", numbers = ["1"] }, { name = "2", numbers = ["2"] }]
 footprint = "Resistor_SMD:R_0603_1608Metric"
 ratings = { power = 0.1 }
 
@@ -10887,6 +10982,11 @@ resistance = "{r}"        # read per instance when flattened
   starting with `x-` are kept for other tools and ignored. A file of a
   newer minor version than [`FORMAT`] may have keys this sindr doesn't
   know; they are ignored.
+- A pin is a name, or `{ name, numbers, type }`: the datasheet's
+  numbers that carry it (a tab is a second number on its pin) and its
+  electrical type ([`PinKind`](crate::design::PinKind)). The names are
+  the block's ports. An instance in a module binds nets by position
+  (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`).
 - Parameter names are identifiers, not `pi` or `time`, and unique
   without regard to case. Defaults are finite and inside their range.
 - A variant may carry `provenance = { source = "fitted", verified =
