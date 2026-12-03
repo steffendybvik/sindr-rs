@@ -56,6 +56,15 @@
 //!   every variant has that element as its primary without saying so.
 //! - A variant may carry `provenance = { source = "fitted", verified =
 //!   "golden", note = "…" }`: see [`Provenance`].
+//! - A variant may be a vendor's SPICE model, by reference: `subckt = {
+//!   file = "lm358.lib", name = "LM358", pins = ["OUT1", "IN1-", …] }`,
+//!   with no body. `pins` gives the part pin of each model port in the
+//!   model's port order (or as a table, `{ "1" = "OUT1", … }`), `"~"` for
+//!   a port with no part pin. The file is never copied into the library:
+//!   [`Library::with_models`] or [`Library::with_model_resolver`] finds it
+//!   when an instance is placed, and a file that can't be found is an
+//!   error only for an instance that picks that variant. Its provenance is
+//!   `vendor` unless it says otherwise.
 //!
 //! Load files into a [`Library`], later ones replacing earlier ones of the
 //! same name (a project's own parts over a shared set), then
@@ -64,13 +73,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 
 use crate::circuit::{Circuit, CircuitElement};
 use crate::design::{
-    check_params, Binding, Block, BlockParam, Instance, Limit, LimitKind, ParamValue, Part,
-    PartBinding, Pin, Provenance, Ratings, Resolved, Scope, Thermal, Variant,
+    check_params, Binding, Block, BlockParam, Instance, Limit, LimitKind, ModelRef, ModelSource,
+    ParamValue, Part, PartBinding, Pin, Provenance, Ratings, Resolved, Scope, Thermal, Variant,
 };
 
 /// The newest file format this sindr reads: files of the same major
@@ -78,9 +88,22 @@ use crate::design::{
 pub const FORMAT: &str = "1.0";
 
 /// Blocks loaded from part and module files, by name.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Library {
     blocks: BTreeMap<String, Block>,
+    models: Option<ModelResolver>,
+}
+
+/// Finds a vendor model file's text by the name a part file gives it.
+type ModelResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+impl std::fmt::Debug for Library {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Library")
+            .field("blocks", &self.blocks)
+            .field("models", &self.models.as_ref().map(|_| "resolver"))
+            .finish()
+    }
 }
 
 /// Why a file didn't load or an instance couldn't be placed.
@@ -124,6 +147,17 @@ pub enum LibraryError {
     /// same name already in the circuit.
     #[error("the circuit already has a different block named `{0}`")]
     Conflict(String),
+    /// [`Circuit::place`] picks a vendor model variant whose model can't
+    /// be found or read.
+    #[error("`{name}` variant `{variant}`: {reason}")]
+    Model {
+        /// The part.
+        name: String,
+        /// The variant.
+        variant: String,
+        /// Why.
+        reason: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -217,6 +251,8 @@ struct VariantFile {
     #[serde(default)]
     provenance: Option<Provenance>,
     #[serde(default)]
+    subckt: Option<ModelRefFile>,
+    #[serde(default)]
     primary: Option<String>,
     #[serde(default)]
     body: Vec<toml::Value>,
@@ -226,6 +262,56 @@ struct VariantFile {
     parts: BTreeMap<String, Part>,
     #[serde(flatten)]
     extra: BTreeMap<String, toml::Value>,
+}
+
+/// `subckt = { file, name, pins }` on a variant.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelRefFile {
+    file: String,
+    name: String,
+    pins: ModelPins,
+}
+
+/// A model's pin map: part pins in port order, or by port number.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ModelPins {
+    List(Vec<String>),
+    Table(BTreeMap<String, String>),
+}
+
+impl ModelRefFile {
+    /// The reference, its pins checked against the part's `ports`.
+    fn into_ref(self, ports: &[String]) -> Result<ModelRef, String> {
+        let pins = match self.pins {
+            ModelPins::List(pins) => pins,
+            ModelPins::Table(table) => {
+                let mut pins = vec![None; table.len()];
+                for (port, pin) in table {
+                    let slot = port
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|n| n.checked_sub(1))
+                        .and_then(|i| pins.get_mut(i))
+                        .ok_or_else(|| {
+                            format!("model port `{port}` isn't a number from 1 to the port count")
+                        })?;
+                    *slot = Some(pin);
+                }
+                pins.into_iter().flatten().collect()
+            }
+        };
+        if let Some(pin) = pins
+            .iter()
+            .find(|p| *p != ModelRef::UNUSED && !ports.contains(p))
+        {
+            return Err(format!(
+                "the model's pin map names `{pin}`, which isn't a pin"
+            ));
+        }
+        Ok(ModelRef::new(self.file, self.name, pins))
+    }
 }
 
 #[derive(Deserialize)]
@@ -256,6 +342,7 @@ struct Body {
     provenance: Option<Provenance>,
     primary: Option<String>,
     when: BTreeMap<String, String>,
+    model_ref: Option<ModelRef>,
 }
 
 /// `(major, minor)` of a `"major.minor"` version.
@@ -361,19 +448,35 @@ impl Library {
                 .map_err(|e| invalid(format!("variant `{vname}`: {e}")))?;
             body.provenance = v.provenance;
             body.primary = v.primary;
+            if let Some(m) = v.subckt {
+                let at = |e: String| invalid(format!("variant `{vname}`: {e}"));
+                if !(body.components.is_empty() && body.instances.is_empty()) {
+                    return Err(at("has a `subckt`, so it has no body".into()));
+                }
+                body.model_ref = Some(m.into_ref(&ports).map_err(at)?);
+                body.provenance
+                    .get_or_insert_with(|| Provenance::new(ModelSource::Vendor));
+            }
             variants.insert(vname, body);
         }
 
         // A block's own body is one of its variants. A file with only
         // [variants] makes its default (or first) the block's own, keeping
         // the file's top-level [parts].
+        // A vendor model is read when placed, so it can't be the own body.
         let mut base_variant = None;
+        let mut default_variant = header.default_variant.clone();
         if own.components.is_empty() && own.instances.is_empty() {
+            let native = |v: &String| variants.get(v).is_some_and(|b| b.model_ref.is_none());
             let pick = header
                 .default_variant
                 .clone()
-                .filter(|d| variants.contains_key(d))
-                .or_else(|| variants.keys().next().cloned());
+                .filter(native)
+                .or_else(|| variants.keys().find(|v| native(v)).cloned());
+            if pick.is_none() && default_variant.is_none() {
+                // Only vendor models: the first is what an instance gets.
+                default_variant = variants.keys().next().cloned();
+            }
             if let Some((vname, mut body)) = pick.and_then(|p| variants.remove_entry(&p)) {
                 for (id, part) in std::mem::take(&mut own.parts) {
                     body.parts.entry(id).or_insert(part);
@@ -459,7 +562,7 @@ impl Library {
             provenance: own.provenance,
             primary: own.primary,
             base_variant,
-            default_variant: header.default_variant,
+            default_variant,
             params: file.params,
             variants: variants
                 .into_iter()
@@ -475,6 +578,7 @@ impl Library {
                             provenance: b.provenance,
                             primary: b.primary,
                             when: b.when,
+                            model_ref: b.model_ref,
                         },
                     )
                 })
@@ -522,6 +626,33 @@ impl Library {
             names.push(name);
         }
         Ok(names)
+    }
+
+    /// Finds vendor model files (a variant's `subckt.file`) in `dir`. A
+    /// name that is absolute or climbs out with `..` isn't looked for.
+    pub fn with_models(self, dir: impl Into<PathBuf>) -> Self {
+        let dir = dir.into();
+        self.with_model_resolver(move |file| {
+            let path = Path::new(file);
+            let inside = path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+            if !inside {
+                return None;
+            }
+            std::fs::read_to_string(dir.join(path)).ok()
+        })
+    }
+
+    /// Finds vendor model files with `resolve`, which gives a file's text
+    /// by the name a part file uses, or `None`: in the browser, from what
+    /// the user uploaded.
+    pub fn with_model_resolver(
+        mut self,
+        resolve: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.models = Some(Arc::new(resolve));
+        self
     }
 
     /// The block named `name`.
@@ -743,32 +874,195 @@ impl Circuit {
     /// circuit already has with different content. Either way the circuit
     /// is left as it was.
     pub fn place(&mut self, library: &Library, instance: Instance) -> Result<(), LibraryError> {
-        let mut needed: BTreeMap<String, &Block> = BTreeMap::new();
+        let mut needed: BTreeMap<String, Block> = BTreeMap::new();
+        let mut models: BTreeMap<String, Block> = BTreeMap::new();
+        let mut globals: Vec<String> = Vec::new();
+        let mut unread: BTreeMap<(String, String), String> = BTreeMap::new();
         let mut todo = vec![instance.block.clone()];
         while let Some(name) = todo.pop() {
             if needed.contains_key(&name) {
                 continue;
             }
-            let block = library
+            let mut block = library
                 .get(&name)
-                .ok_or_else(|| LibraryError::Unknown(name.clone()))?;
-            if self
-                .blocks
-                .get(&name)
-                .is_some_and(|existing| existing != block)
-            {
-                return Err(LibraryError::Conflict(name));
-            }
+                .ok_or_else(|| LibraryError::Unknown(name.clone()))?
+                .clone();
             todo.extend(block.instances.iter().map(|i| i.block.clone()));
-            for v in block.variants.values() {
+            for (vname, v) in &mut block.variants {
                 todo.extend(v.instances.iter().map(|i| i.block.clone()));
+                let Some(m) = v.model_ref.clone() else {
+                    continue;
+                };
+                if !(v.components.is_empty() && v.instances.is_empty()) {
+                    continue;
+                }
+                match self.read_model(library, &name, vname, &m, &v.ports) {
+                    Ok(read) => {
+                        v.components = read.components;
+                        v.instances = read.instances;
+                        models.extend(read.blocks);
+                        globals.extend(read.globals);
+                    }
+                    Err(reason) => {
+                        unread.insert((name.clone(), vname.clone()), reason);
+                    }
+                }
             }
             needed.insert(name, block);
         }
-        for (name, block) in needed {
-            self.blocks.entry(name).or_insert_with(|| block.clone());
+        let top = &needed[&instance.block];
+        let picked = top.picked_variant(&instance).to_string();
+        if let Some(reason) = unread.remove(&(instance.block.clone(), picked.clone())) {
+            return Err(LibraryError::Model {
+                name: instance.block.clone(),
+                variant: picked,
+                reason,
+            });
+        }
+        for (name, block) in needed.iter().chain(&models) {
+            if self
+                .blocks
+                .get(name)
+                .is_some_and(|existing| existing != block)
+            {
+                return Err(LibraryError::Conflict(name.clone()));
+            }
+        }
+        for (name, block) in needed.into_iter().chain(models) {
+            self.blocks.entry(name).or_insert(block);
+        }
+        for g in globals {
+            if !self.globals.contains(&g) {
+                self.globals.push(g);
+            }
         }
         self.instances.push(instance);
         Ok(())
     }
+
+    /// Reads variant `variant` of `block`'s vendor model `m` into a body
+    /// for this circuit: the model's top `.subckt` inlined with its ports
+    /// renamed to the part's pins, and the `.subckt`s it places as blocks
+    /// named `<block>:<variant>:<name>`.
+    #[cfg(feature = "spice")]
+    fn read_model(
+        &self,
+        library: &Library,
+        block: &str,
+        variant: &str,
+        m: &ModelRef,
+        pins: &[String],
+    ) -> Result<ReadModel, String> {
+        use crate::element::Resistor;
+        use crate::import::subckt::{bind_blocks, for_each_net, free_name, parse_model};
+        use std::collections::BTreeSet;
+
+        let text = library
+            .models
+            .as_ref()
+            .and_then(|resolve| resolve(&m.file))
+            .ok_or_else(|| format!("model file `{}` isn't found", m.file))?;
+        let model = parse_model(&text, &m.name, m.pins.len(), block)
+            .map_err(|e| format!("model file `{}` {e}", m.file))?;
+        let prefix = format!("{block}:{variant}:");
+        let mut blocks: BTreeMap<String, Block> = model
+            .blocks
+            .into_iter()
+            .map(|(name, mut b)| {
+                for i in &mut b.instances {
+                    i.block = format!("{prefix}{}", i.block);
+                }
+                (format!("{prefix}{name}"), b)
+            })
+            .collect();
+        let mut circuit_globals = self.globals.clone();
+        circuit_globals.extend(model.globals.iter().cloned());
+        bind_blocks(
+            &mut blocks,
+            &model.ground,
+            &model.globals,
+            &self.ground_node,
+            &circuit_globals,
+        );
+        let mut top = blocks
+            .remove(&format!("{prefix}{}", model.chosen))
+            .ok_or_else(|| format!("model file `{}` lost its .subckt", m.file))?;
+
+        // Ports become the part's pins; any other net named like a pin
+        // gets a name of its own, so it doesn't join that pin.
+        let mut map: BTreeMap<String, String> = BTreeMap::new();
+        let mut unused = Vec::new();
+        for (port, pin) in top.ports.iter().zip(&m.pins) {
+            if pin == ModelRef::UNUSED {
+                unused.push(port.clone());
+            } else {
+                map.insert(port.clone(), pin.clone());
+            }
+        }
+        let mut used = BTreeSet::new();
+        for_each_net(&mut top, |n| {
+            used.insert(n.clone());
+        });
+        let reserved = |c: &str| {
+            pins.iter().any(|p| p == c)
+                || c == self.ground_node
+                || circuit_globals.iter().any(|g| g == c)
+        };
+        for net in used.clone() {
+            if !map.contains_key(&net) && pins.contains(&net) {
+                let free = free_name(&net, |c| used.contains(c) || reserved(c));
+                used.insert(free.clone());
+                map.insert(net, free);
+            }
+        }
+        for_each_net(&mut top, |n| {
+            if let Some(to) = map.get(n.as_str()) {
+                *n = to.clone();
+            }
+        });
+
+        // A port with no part pin leaks to ground, as an open IC pin does.
+        let mut components = top.components;
+        for port in unused {
+            let net = map.get(&port).cloned().unwrap_or(port);
+            let taken = |id: &str| components.iter().any(|c| c.id() == id);
+            let mut id = format!("R_{net}_leak");
+            let mut k = 2;
+            while taken(&id) {
+                id = format!("R_{net}_leak{k}");
+                k += 1;
+            }
+            components.push(CircuitElement::Resistor(Resistor {
+                id,
+                nodes: [net.into(), self.ground_node.clone().into()],
+                resistance: crate::import::HIGH_IMPEDANCE_OHMS,
+            }));
+        }
+        Ok(ReadModel {
+            components,
+            instances: top.instances,
+            blocks,
+            globals: model.globals,
+        })
+    }
+
+    #[cfg(not(feature = "spice"))]
+    fn read_model(
+        &self,
+        _: &Library,
+        _: &str,
+        _: &str,
+        _: &ModelRef,
+        _: &[String],
+    ) -> Result<ReadModel, String> {
+        Err("reading a vendor model needs sindr's `spice` feature".into())
+    }
+}
+
+/// A vendor model read for one circuit: [`Circuit::read_model`].
+struct ReadModel {
+    components: Vec<CircuitElement>,
+    instances: Vec<Instance>,
+    blocks: BTreeMap<String, Block>,
+    globals: Vec<String>,
 }
