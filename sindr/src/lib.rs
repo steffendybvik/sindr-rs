@@ -371,8 +371,8 @@ pub use circuit::{
 };
 pub use dc_sweep::{dc_sweep, dc_sweep_nested, DcSweepAxis, DcSweepResult, NestedDcSweepResult};
 pub use design::{
-    Binding, Block, BlockParam, DesignError, Instance, ModelSource, ParamValue, Part, Pin, PinKind,
-    Provenance, Ratings, Thermal, Variant, VariantRef, Verification,
+    Binding, Block, BlockParam, DesignError, Instance, Limit, LimitKind, ModelSource, ParamValue,
+    Part, Pin, PinKind, Provenance, Ratings, Thermal, Variant, VariantRef, Verification,
 };
 pub use error::{ConfigKind, SimError, SolvePoint};
 pub use fourier::{Fft, Fourier, FourierResult, Harmonic, Spectrum, SpectrumBin, Window};

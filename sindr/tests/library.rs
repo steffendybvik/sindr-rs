@@ -755,3 +755,205 @@ fn a_sibling_reading_the_primarys_current_follows_its_name() {
         op.voltage("out")
     );
 }
+
+// ---- Ratings and thermal on any part (SIN-302).
+
+fn ldo(vin: f64, load: f64) -> Circuit {
+    let mut c = Circuit::new(
+        "gnd",
+        vec![supply("V1", "vin", vin), resistor("RL", "out", "gnd", load)],
+    );
+    c.place(
+        &library(),
+        Instance::named(
+            "U1",
+            "LDO-3V3-SOT223",
+            [("VIN", "vin"), ("VOUT", "out"), ("GND", "gnd")],
+        ),
+    )
+    .unwrap();
+    c
+}
+
+fn check<'a>(
+    report: &'a sindr::RatingsReport,
+    kind: sindr::RatingKind,
+    on: &str,
+) -> &'a sindr::RatingCheck {
+    report
+        .checks
+        .iter()
+        .find(|c| c.part == "U1" && c.rating == kind && c.on.as_deref().unwrap_or("") == on)
+        .unwrap_or_else(|| panic!("no {kind:?} on {on:?}: {:#?}", report.checks))
+}
+
+#[test]
+fn pin_limits_are_checked_on_a_part_of_any_shape() {
+    use sindr::{RatingKind, RatingStatus};
+    // 5 V in, 33 Ω: 100 mA, 0.17 W in the regulator. All within.
+    let c = ldo(5.0, 33.0);
+    let op = solve_op(&c).unwrap();
+    let r = check_ratings(&c, &op).unwrap();
+    assert_eq!(
+        check(&r, RatingKind::Voltage, "VIN-GND").status,
+        RatingStatus::Within
+    );
+    let i = check(&r, RatingKind::Current, "VOUT");
+    assert_eq!(i.status, RatingStatus::Within);
+    assert!((i.worst.unwrap() - 0.1).abs() < 2e-3, "{i:?}");
+    assert_eq!(
+        check(&r, RatingKind::Power, "part").status,
+        RatingStatus::Within
+    );
+    // The limits stand in for the regulator's own needed ratings: nothing
+    // unverified beside them.
+    let u1: Vec<_> = r
+        .unverified()
+        .into_iter()
+        .filter(|c| c.part == "U1")
+        .collect();
+    assert!(u1.is_empty(), "{u1:#?}");
+
+    // 20 V in, 2 Ω: over the input rating, and the output current limits
+    // at 1.1 A, over the 1 A pin rating.
+    let c = ldo(20.0, 2.0);
+    let op = solve_op(&c).unwrap();
+    let r = check_ratings(&c, &op).unwrap();
+    assert_eq!(
+        check(&r, RatingKind::Voltage, "VIN-GND").status,
+        RatingStatus::Exceeded
+    );
+    assert_eq!(
+        check(&r, RatingKind::Current, "VOUT").status,
+        RatingStatus::Exceeded
+    );
+    assert_eq!(
+        check(&r, RatingKind::Power, "part").status,
+        RatingStatus::Exceeded
+    );
+}
+
+#[test]
+fn the_sense_source_doesnt_change_the_answer() {
+    use sindr::design::Block;
+    let mut lib = library();
+    let mut plain = lib.get("LDO-3V3-SOT223").unwrap().clone();
+    plain.part.as_mut().unwrap().limits.clear();
+    let _ = &mut lib;
+    let with = ldo(5.0, 33.0);
+    let mut without = with.clone();
+    without
+        .blocks
+        .insert("LDO-3V3-SOT223".into(), Block { ..plain });
+    let v = |c: &Circuit| solve_op(c).unwrap().voltage("out").unwrap();
+    assert!((v(&with) - v(&without)).abs() < 1e-12);
+}
+
+#[test]
+fn a_lowest_value_limit_is_checked_as_one() {
+    use sindr::design::{Block, Limit, Part};
+    use sindr::{RatingKind, RatingStatus};
+    let input = |volts: f64| {
+        let mut c = Circuit::new("gnd", vec![supply("V1", "in", volts)]);
+        c.blocks.insert(
+            "IN".into(),
+            Block {
+                ports: vec!["IN".into(), "GND".into()],
+                components: vec![resistor("R", "IN", "GND", 10e3)],
+                part: Some(Part {
+                    limits: vec![Limit::voltage("IN", "GND", 5.0).with_min(-0.3)],
+                    ..Part::default()
+                }),
+                ..Block::default()
+            },
+        );
+        c.instances.push(Instance::new("U1", "IN", ["in", "gnd"]));
+        let op = solve_op(&c).unwrap();
+        check_ratings(&c, &op).unwrap()
+    };
+    let r = input(-1.0);
+    let low = check(&r, RatingKind::Voltage, "IN-GND min");
+    assert_eq!(low.status, RatingStatus::Exceeded);
+    assert_eq!(low.limit, Some(-0.3));
+    assert!((low.worst.unwrap() + 1.0).abs() < 1e-9);
+    assert_eq!(
+        check(&r, RatingKind::Voltage, "IN-GND").status,
+        RatingStatus::Within
+    );
+    assert_eq!(
+        check(&input(1.0), RatingKind::Voltage, "IN-GND min").status,
+        RatingStatus::Within
+    );
+}
+
+#[test]
+fn a_part_with_nothing_to_check_says_so() {
+    use sindr::{RatingKind, RatingStatus};
+    let lib = library();
+    let mut c = Circuit::new(
+        "gnd",
+        vec![
+            supply("V1", "vin", 9.0),
+            resistor("RL", "out", "gnd", 100.0),
+        ],
+    );
+    c.place(
+        &lib,
+        Instance::new("X1", "LDO-ADJ-BOARD", ["vin", "out", "gnd"]),
+    )
+    .unwrap();
+    let op = solve_op(&c).unwrap();
+    let r = check_ratings(&c, &op).unwrap();
+    let x1: Vec<_> = r.checks.iter().filter(|c| c.part == "X1").collect();
+    assert_eq!(x1.len(), 1, "{x1:#?}");
+    assert_eq!(x1[0].status, RatingStatus::Unverified);
+    assert_eq!(x1[0].rating, RatingKind::Power);
+}
+
+#[test]
+fn one_thermal_node_heats_a_whole_part() {
+    use sindr::{RatingKind, RatingStatus};
+    // 5 V in, 33 Ω: the regulator dissipates (5 − 3.3)·0.1 plus its 5 mA
+    // quiescent, through 90 K/W.
+    let c = ldo(5.0, 33.0);
+    let op = solve_op(&c).unwrap();
+    let tj = op.junction_temperatures["U1"];
+    let power: f64 = op
+        .component_results
+        .iter()
+        .filter(|r| r.id == "U1" || r.id.starts_with("U1."))
+        .map(|r| r.power.max(0.0))
+        .sum();
+    assert!(power > 0.15 && power < 0.25, "{power} W");
+    assert!(
+        (tj - (300.15 + 90.0 * power)).abs() < 1e-6,
+        "Tj {tj} K at {power} W"
+    );
+    let r = check_ratings(&c, &op).unwrap();
+    let t = check(&r, RatingKind::Tj, "");
+    assert_eq!(t.status, RatingStatus::Within);
+    assert_eq!(t.limit, Some(398.15));
+}
+
+#[test]
+fn bad_limits_are_refused() {
+    let mut lib = Library::new();
+    let file = |limits: &str| {
+        format!(
+            "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"A\", \"B\"]\nlimits = [{limits}]\n\
+             [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"A\", \"B\"]\nresistance = 1\n"
+        )
+    };
+    assert!(lib
+        .load_str(&file(r#"{ kind = "voltage", pins = ["A", "B"], max = 5 }"#))
+        .is_ok());
+    for bad in [
+        r#"{ kind = "voltage", pin = "A", max = 5 }"#,
+        r#"{ kind = "current", pin = "C", max = 1 }"#,
+        r#"{ kind = "power" }"#,
+        r#"{ kind = "voltage", pins = ["A", "B"], min = 2, max = 1 }"#,
+        r#"{ kind = "heat", max = 1 }"#,
+    ] {
+        assert!(lib.load_str(&file(bad)).is_err(), "{bad}");
+    }
+}
