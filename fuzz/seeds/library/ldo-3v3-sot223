@@ -10,6 +10,13 @@ pins = [
   { name = "VIN", numbers = ["3"], type = "power_in" },
 ]
 footprint = "Package_TO_SOT_SMD:SOT-223-3_TabPin2"
+ratings = { tj_max = 398.15 }
+thermal = { rth_ja = 90 }
+limits = [
+  { kind = "voltage", pins = ["VIN", "GND"], max = 15 },
+  { kind = "current", pin = "VOUT", max = 1.0 },
+  { kind = "power", max = 1.2 },
+]
 
 [[body]]
 type = "voltage_regulator"

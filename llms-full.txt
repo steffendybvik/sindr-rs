@@ -6527,6 +6527,66 @@ pub struct Part {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub pins: Vec<Pin>,
+    /// Absolute maximums written against the part's pins, as an IC's or a
+    /// module's datasheet writes them: a voltage between two pins, a
+    /// current into one, the whole part's dissipation. Checked by
+    /// [`check_ratings`](crate::check_ratings) on every placed instance,
+    /// whatever variant it picked.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub limits: Vec<Limit>,
+}
+
+/// An absolute maximum on a part's pins: [`Part::limits`].
+pub struct Limit {
+    /// What it limits.
+    pub kind: LimitKind,
+    /// The pins it is measured on: two for a voltage (from the first to the
+    /// second), one for a current, none for power.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub pins: Vec<String>,
+    /// The lowest it may go (an input below ground), if limited.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub min: Option<f64>,
+    /// The highest it may go, if limited. A current is limited both ways:
+    /// its size, into or out of the pin.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub max: Option<f64>,
+}
+
+impl Limit {
+    /// A voltage from pin `a` to pin `b` of at most `max`.
+    pub fn voltage(a: impl Into<String>, b: impl Into<String>, max: f64) -> Self { … }
+
+    /// A current into or out of `pin` of at most `max`.
+    pub fn current(pin: impl Into<String>, max: f64) -> Self { … }
+
+    /// The whole part's dissipation of at most `max`.
+    pub fn power(max: f64) -> Self { … }
+
+    /// This limit, with a lowest value too.
+    pub fn with_min(mut self, min: f64) -> Self { … }
+}
+
+/// What a [`Limit`] limits.
+pub enum LimitKind {
+    /// Volts between two pins.
+    Voltage,
+    /// Amperes into or out of a pin.
+    Current,
+    /// Watts the whole part dissipates.
+    Power,
 }
 
 /// A physical pin of a part: [`Part::pins`].
@@ -6836,6 +6896,15 @@ pub enum DesignError {
         block: String,
         /// The variant.
         variant: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// A part's limit names pins it doesn't have, the wrong number of
+    /// them, or no usable bound.
+    #[error("block `{block}` has a limit that {reason}")]
+    BadLimit {
+        /// The block.
+        block: String,
         /// What is wrong.
         reason: String,
     },
@@ -11015,6 +11084,12 @@ resistance = "{r}"        # read per instance when flattened
   electrical type ([`PinKind`](crate::design::PinKind)). The names are
   the block's ports. An instance in a module binds nets by position
   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`).
+- `limits` are absolute maximums on the part's pins, as an IC's
+  datasheet writes them: `{ kind = "voltage", pins = ["VCC", "GND"], max
+  = 32 }`, `{ kind = "current", pin = "OUT1", max = 0.04 }`, `{ kind =
+  "power", max = 0.83 }`, each with `min`, `max` or both. They hold
+  whatever variant is picked. A part's `thermal` heats every element in
+  it as one junction.
 - Parameter names are identifiers, not `pi` or `time`, and unique
   without regard to case. Defaults are finite and inside their range.
 - Everything inside an instance is named under it (`X1.U1`), except
@@ -11171,6 +11246,16 @@ as a part of its own: the `current` on the [`Part`](crate::Part) named
 for the port limits the sum over its pins, as a datasheet limits the
 current a port sources and sinks.
 
+A part placed from a block (a part or module file, see
+[`library`](crate::library)) is checked whatever variant it picked:
+its ratings against its primary element (the one carrying the
+instance's id), its [`limits`](crate::Part::limits) against its pins (a
+voltage between two pins, the current into one, read through a 0 V
+sense source named `X1.~PIN`, or the whole part's dissipation), with
+[`RatingCheck::on`] naming the pins. A pin limit stands in for the
+primary's own unset rating of the same kind. A placed part whose data
+gives nothing to check is reported once, unverified.
+
 A part with [`Thermal`](crate::Thermal) data also needs `tj_max`, checked
 against the junction temperature self-heating reports. Without thermal
 data there is no junction temperature, so a `tj_max` is unverified.
@@ -11286,6 +11371,15 @@ pub struct RatingCheck {
     pub margin_percent: Option<f64>,
     /// Within, exceeded or unverified.
     pub status: RatingStatus,
+    /// For a part's [`Limit`](crate::design::Limit): the pins it was
+    /// measured on (`"VCC-GND"`, `"OUT1"`), and `min` for a lowest-value
+    /// limit, whose `limit` and `worst` are then the lowest allowed and seen.
+    /// `None` for an element's own rating.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub on: Option<String>,
 }
 
 /// Every rating checked on every part, in circuit order.

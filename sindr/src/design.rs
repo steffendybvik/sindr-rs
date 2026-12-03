@@ -642,6 +642,149 @@ pub struct Part {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub pins: Vec<Pin>,
+    /// Absolute maximums written against the part's pins, as an IC's or a
+    /// module's datasheet writes them: a voltage between two pins, a
+    /// current into one, the whole part's dissipation. Checked by
+    /// [`check_ratings`](crate::check_ratings) on every placed instance,
+    /// whatever variant it picked.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub limits: Vec<Limit>,
+}
+
+/// An absolute maximum on a part's pins: [`Part::limits`].
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Limit {
+    /// What it limits.
+    pub kind: LimitKind,
+    /// The pins it is measured on: two for a voltage (from the first to the
+    /// second), one for a current, none for power.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub pins: Vec<String>,
+    /// The lowest it may go (an input below ground), if limited.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub min: Option<f64>,
+    /// The highest it may go, if limited. A current is limited both ways:
+    /// its size, into or out of the pin.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub max: Option<f64>,
+}
+
+impl Limit {
+    /// A voltage from pin `a` to pin `b` of at most `max`.
+    pub fn voltage(a: impl Into<String>, b: impl Into<String>, max: f64) -> Self {
+        Self {
+            kind: LimitKind::Voltage,
+            pins: vec![a.into(), b.into()],
+            min: None,
+            max: Some(max),
+        }
+    }
+
+    /// A current into or out of `pin` of at most `max`.
+    pub fn current(pin: impl Into<String>, max: f64) -> Self {
+        Self {
+            kind: LimitKind::Current,
+            pins: vec![pin.into()],
+            min: None,
+            max: Some(max),
+        }
+    }
+
+    /// The whole part's dissipation of at most `max`.
+    pub fn power(max: f64) -> Self {
+        Self {
+            kind: LimitKind::Power,
+            pins: Vec::new(),
+            min: None,
+            max: Some(max),
+        }
+    }
+
+    /// This limit, with a lowest value too.
+    #[must_use]
+    pub fn with_min(mut self, min: f64) -> Self {
+        self.min = Some(min);
+        self
+    }
+
+    /// Why this limit can't be checked on a part with `ports`, if it can't.
+    pub(crate) fn problem(&self, ports: &[String]) -> Option<String> {
+        let want = match self.kind {
+            LimitKind::Voltage => 2,
+            LimitKind::Current => 1,
+            LimitKind::Power => 0,
+        };
+        if self.pins.len() != want {
+            return Some(format!("a {} limit names {want} pins", self.kind.name()));
+        }
+        if let Some(p) = self.pins.iter().find(|p| !ports.contains(p)) {
+            return Some(format!("names `{p}`, which isn't a pin"));
+        }
+        if self.min.is_none() && self.max.is_none() {
+            return Some("has neither min nor max".into());
+        }
+        if self.min.is_some_and(f64::is_nan) || self.max.is_some_and(f64::is_nan) {
+            return Some("has a NaN bound".into());
+        }
+        if let (Some(min), Some(max)) = (self.min, self.max) {
+            if min > max {
+                return Some("has min above max".into());
+            }
+        }
+        None
+    }
+}
+
+/// What a [`Limit`] limits.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LimitKind {
+    /// Volts between two pins.
+    Voltage,
+    /// Amperes into or out of a pin.
+    Current,
+    /// Watts the whole part dissipates.
+    Power,
+}
+
+impl LimitKind {
+    fn name(self) -> &'static str {
+        match self {
+            LimitKind::Voltage => "voltage",
+            LimitKind::Current => "current",
+            LimitKind::Power => "power",
+        }
+    }
+}
+
+/// A part placed in a design, as flattening leaves it for the checks:
+/// its path, its part data, the nets its pins sit on, and the sense
+/// source in series with each pin a current limit reads.
+#[derive(Debug, Clone)]
+pub(crate) struct Placed {
+    pub(crate) path: String,
+    pub(crate) part: Part,
+    pub(crate) nets: HashMap<String, String>,
+    pub(crate) sense: HashMap<String, String>,
 }
 
 /// A physical pin of a part: [`Part::pins`].
@@ -1010,6 +1153,15 @@ pub enum DesignError {
         /// What is wrong.
         reason: String,
     },
+    /// A part's limit names pins it doesn't have, the wrong number of
+    /// them, or no usable bound.
+    #[error("block `{block}` has a limit that {reason}")]
+    BadLimit {
+        /// The block.
+        block: String,
+        /// What is wrong.
+        reason: String,
+    },
     /// Instances nest deeper than [`MAX_DEPTH`].
     #[error("instance `{instance}` is nested more than {MAX_DEPTH} levels deep")]
     TooDeep {
@@ -1050,8 +1202,14 @@ impl Circuit {
     ///
     /// As [`flatten`](Self::flatten).
     pub fn flattened(&self) -> Result<Cow<'_, Circuit>, DesignError> {
+        Ok(self.flattened_placed()?.0)
+    }
+
+    /// [`flattened`](Self::flattened), and every placed part with its
+    /// pins' nets, for the checks on part data.
+    pub(crate) fn flattened_placed(&self) -> Result<(Cow<'_, Circuit>, Vec<Placed>), DesignError> {
         if self.is_flat() {
-            return Ok(Cow::Borrowed(self));
+            return Ok((Cow::Borrowed(self), Vec::new()));
         }
         check_unique(&self.components, &self.instances, || {
             "the top level".to_string()
@@ -1067,6 +1225,7 @@ impl Circuit {
             design: self,
             stack: Vec::new(),
             out: &mut out,
+            placed: Vec::new(),
         };
         // Counted before anything is built, so a design that would blow
         // up costs nothing to refuse.
@@ -1082,7 +1241,8 @@ impl Circuit {
         for instance in &self.instances {
             expander.expand(instance, "", &HashMap::new(), &top)?;
         }
-        Ok(Cow::Owned(out))
+        let placed = std::mem::take(&mut expander.placed);
+        Ok((Cow::Owned(out), placed))
     }
 }
 
@@ -1125,6 +1285,7 @@ struct Expander<'a> {
     /// Blocks being expanded, outermost first: a repeat is recursion.
     stack: Vec<&'a str>,
     out: &'a mut Circuit,
+    placed: Vec<Placed>,
 }
 
 impl<'a> Expander<'a> {
@@ -1174,12 +1335,58 @@ impl<'a> Expander<'a> {
             }
         })?;
 
-        let ports: HashMap<&str, String> = block
+        let mut ports: HashMap<&str, String> = block
             .ports
             .iter()
             .zip(bound)
             .map(|(port, net)| (port.as_str(), self.net(net, parent, parent_ports)))
             .collect();
+        if let Some(part) = &block.part {
+            let outside: HashMap<String, String> = ports
+                .iter()
+                .map(|(p, n)| ((*p).to_string(), n.clone()))
+                .collect();
+            let mut sense = HashMap::new();
+            for limit in &part.limits {
+                if let Some(reason) = limit.problem(&block.ports) {
+                    return Err(DesignError::BadLimit {
+                        block: instance.block.clone(),
+                        reason,
+                    });
+                }
+                // A current into a pin is read from a 0 V source in series
+                // with it: the outside net to a local one the body sees.
+                if limit.kind == LimitKind::Current {
+                    let pin = limit.pins[0].as_str();
+                    if sense.contains_key(pin) {
+                        continue;
+                    }
+                    let id = join(&path, &format!("~{pin}"));
+                    let inside = id.clone();
+                    self.out.components.push(CircuitElement::VoltageSource(
+                        crate::element::VoltageSource {
+                            id: id.clone(),
+                            nodes: [outside[pin].clone().into(), inside.clone().into()],
+                            voltage: 0.0,
+                            waveform: None,
+                        },
+                    ));
+                    if let Some(net) = ports.get_mut(pin) {
+                        *net = inside;
+                    }
+                    sense.insert(pin.to_string(), id);
+                }
+            }
+            // The user's own entry for the instance wins, as it does in
+            // `parts`.
+            let part = self.design.parts.get(&path).unwrap_or(part);
+            self.placed.push(Placed {
+                path: path.clone(),
+                part: part.clone(),
+                nets: outside,
+                sense,
+            });
+        }
         check_params(&instance.block, block)?;
         let params = instance_params(block, instance, &path, parent_params)?;
         for binding in body.bindings {
