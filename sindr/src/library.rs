@@ -43,6 +43,11 @@
 //!   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`).
 //! - Parameter names are identifiers, not `pi` or `time`, and unique
 //!   without regard to case. Defaults are finite and inside their range.
+//! - Everything inside an instance is named under it (`X1.U1`), except
+//!   the variant's `primary` element, which takes the instance's own id
+//!   (`Q1` for the channel, `Q1.BD` for its body diode). If one variant
+//!   names a primary, every variant must. A `[part]` that is one element in
+//!   every variant has that element as its primary without saying so.
 //! - A variant may carry `provenance = { source = "fitted", verified =
 //!   "golden", note = "…" }`: see [`Provenance`].
 //!
@@ -163,6 +168,8 @@ struct Header {
     #[serde(default)]
     default_variant: Option<String>,
     #[serde(default)]
+    primary: Option<String>,
+    #[serde(default)]
     symbol: Option<String>,
     #[serde(default)]
     footprint: Option<String>,
@@ -182,6 +189,8 @@ struct Header {
 struct VariantFile {
     #[serde(default)]
     provenance: Option<Provenance>,
+    #[serde(default)]
+    primary: Option<String>,
     #[serde(default)]
     body: Vec<toml::Value>,
     #[serde(default)]
@@ -216,6 +225,7 @@ struct Body {
     parts: BTreeMap<String, Part>,
     bindings: Vec<Binding>,
     provenance: Option<Provenance>,
+    primary: Option<String>,
 }
 
 /// `(major, minor)` of a `"major.minor"` version.
@@ -299,6 +309,7 @@ impl Library {
 
         let mut own =
             read_body(file.body, file.instances, file.parts, &defaults, strict).map_err(invalid)?;
+        own.primary = header.primary.clone();
         let mut variants = BTreeMap::new();
         for (vname, v) in file.variants {
             if strict {
@@ -307,6 +318,7 @@ impl Library {
             let mut body = read_body(v.body, v.instances, v.parts, &defaults, strict)
                 .map_err(|e| invalid(format!("variant `{vname}`: {e}")))?;
             body.provenance = v.provenance;
+            body.primary = v.primary;
             variants.insert(vname, body);
         }
 
@@ -326,6 +338,19 @@ impl Library {
                 }
                 own = body;
                 base_variant = Some(vname);
+            }
+        }
+        // A part that is one element in every variant, naming no primary,
+        // has that element as its primary: `D1`, not `D1.D`.
+        let one = |b: &Body| b.components.len() == 1 && b.instances.is_empty();
+        if is_part
+            && one(&own)
+            && variants.values().all(one)
+            && own.primary.is_none()
+            && variants.values().all(|b| b.primary.is_none())
+        {
+            for body in std::iter::once(&mut own).chain(variants.values_mut()) {
+                body.primary = Some(body.components[0].id().to_string());
             }
         }
         if let Some(d) = &header.default_variant {
@@ -353,6 +378,7 @@ impl Library {
             parts: own.parts,
             bindings: own.bindings,
             provenance: own.provenance,
+            primary: own.primary,
             base_variant,
             default_variant: header.default_variant,
             params: file.params,
@@ -368,6 +394,7 @@ impl Library {
                             parts: b.parts,
                             bindings: b.bindings,
                             provenance: b.provenance,
+                            primary: b.primary,
                         },
                     )
                 })

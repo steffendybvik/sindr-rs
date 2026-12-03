@@ -147,17 +147,19 @@ pub enum ExportError {
 pub fn to_netlist(circuit: &Circuit, title: &str) -> Result<String, ExportError> {
     // Block parameters are evaluated per instance, so a `.subckt` holds no
     // one set of values: write the flat circuit, with each instance's own.
-    // Instances that bind nets by pin name are written flat too.
+    // So are instances that bind nets by pin name, and blocks with a
+    // primary element (a `.subckt` would name it `X1.R`, not `X1`).
     let by_name =
         |instances: &[crate::design::Instance]| instances.iter().any(|i| !i.nets.is_empty());
     let parameterised = by_name(&circuit.instances)
         || circuit.blocks.values().any(|b| {
             !b.params.is_empty()
                 || !b.bindings.is_empty()
+                || b.primary.is_some()
                 || by_name(&b.instances)
                 || b.variants
                     .values()
-                    .any(|v| !v.bindings.is_empty() || by_name(&v.instances))
+                    .any(|v| !v.bindings.is_empty() || v.primary.is_some() || by_name(&v.instances))
         });
     if parameterised {
         return to_netlist(&circuit.flatten()?, title);
