@@ -158,6 +158,14 @@ pub struct Block {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub provenance: Option<Provenance>,
+    /// The element of the block's own body that takes the instance's own
+    /// id when flattened (`D1`, not `D1.D`); everything else is named under
+    /// it. When any variant has a primary, every variant must.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub primary: Option<String>,
 }
 
 /// What [`Block::base_variant`] is when it isn't set.
@@ -180,6 +188,7 @@ impl Block {
                 parts: &self.parts,
                 bindings: &self.bindings,
                 provenance: self.provenance.as_ref(),
+                primary: self.primary.as_deref(),
             });
         }
         self.variants.get(name).map(|v| VariantRef {
@@ -189,6 +198,7 @@ impl Block {
             parts: &v.parts,
             bindings: &v.bindings,
             provenance: v.provenance.as_ref(),
+            primary: v.primary.as_deref(),
         })
     }
 
@@ -242,6 +252,13 @@ pub struct Variant {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub provenance: Option<Provenance>,
+    /// The element that takes the instance's own id, as
+    /// [`Block::primary`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub primary: Option<String>,
 }
 
 /// One variant of a block, borrowed: [`Block::variant`].
@@ -260,6 +277,8 @@ pub struct VariantRef<'a> {
     pub bindings: &'a [Binding],
     /// Where the variant's model came from.
     pub provenance: Option<&'a Provenance>,
+    /// The element that takes the instance's own id.
+    pub primary: Option<&'a str>,
 }
 
 /// One placement of a [`Block`]: what an `X` line is in SPICE. Build one
@@ -980,6 +999,17 @@ pub enum DesignError {
         /// What is wrong.
         reason: String,
     },
+    /// A variant's primary isn't one of its elements, or some variants have
+    /// a primary and others don't.
+    #[error("variant `{variant}` of block `{block}`: the primary {reason}")]
+    Primary {
+        /// The block.
+        block: String,
+        /// The variant.
+        variant: String,
+        /// What is wrong.
+        reason: String,
+    },
     /// Instances nest deeper than [`MAX_DEPTH`].
     #[error("instance `{instance}` is nested more than {MAX_DEPTH} levels deep")]
     TooDeep {
@@ -1162,10 +1192,15 @@ impl<'a> Expander<'a> {
                 });
             }
         }
-        // A part that is one element in every variant keeps the instance's
-        // name (`D1`, not `D1.D`), so results and its part data meet under
-        // one id whatever variant is picked.
-        let single = block.part.is_some() && every_variant_single(block);
+        // The primary element takes the instance's own id (`D1`, not
+        // `D1.D`); every other id inside is named under it.
+        let local = |id: &str| -> String {
+            if body.primary == Some(id) {
+                path.clone()
+            } else {
+                join(&path, id)
+            }
+        };
         if let Some(part) = &block.part {
             self.out
                 .parts
@@ -1189,11 +1224,7 @@ impl<'a> Expander<'a> {
                 set_field(&mut el, &binding.field, value).map_err(bad)?;
             }
             let id = el.id_mut();
-            *id = if single {
-                path.clone()
-            } else {
-                join(&path, id)
-            };
+            *id = local(id);
             for net in el.nodes_mut() {
                 *net = self.net(net, &path, &ports).into();
             }
@@ -1203,7 +1234,7 @@ impl<'a> Expander<'a> {
                 }
             }
             if let Some(source) = el.control_source_mut() {
-                *source = join(&path, source).into();
+                *source = local(source).into();
             }
             if let CircuitElement::DigitalPin(DigitalPin {
                 port: Some(port), ..
@@ -1212,20 +1243,15 @@ impl<'a> Expander<'a> {
                 *port = join(&path, port);
             }
             if let Some(expr) = el.expression_mut() {
-                expr.rename(
-                    |net| self.net(net, &path, &ports),
-                    |source| join(&path, source),
-                );
+                expr.rename(|net| self.net(net, &path, &ports), |source| local(source));
             }
             self.out.components.push(el);
         }
         for (id, part) in body.parts {
-            let key = if single {
-                path.clone()
-            } else {
-                join(&path, id)
-            };
-            self.out.parts.entry(key).or_insert_with(|| part.clone());
+            self.out
+                .parts
+                .entry(local(id))
+                .or_insert_with(|| part.clone());
         }
 
         self.stack.push(&instance.block);
@@ -1246,17 +1272,6 @@ impl<'a> Expander<'a> {
             None => join(path, net),
         }
     }
-}
-
-/// Whether every variant of `block`, its own body included, is one
-/// element and no instances.
-fn every_variant_single(block: &Block) -> bool {
-    let one = |c: &[CircuitElement], i: &[Instance]| c.len() == 1 && i.is_empty();
-    one(&block.components, &block.instances)
-        && block
-            .variants
-            .values()
-            .all(|v| one(&v.components, &v.instances))
 }
 
 /// `block`'s parameter declarations hold: identifier names, not reserved,
@@ -1449,6 +1464,26 @@ fn join(path: &str, name: &str) -> String {
 /// Every variant has the block's ports, and no variant reuses the name of
 /// the block's own body.
 fn check_variants(name: &str, block: &Block) -> Result<(), DesignError> {
+    let bodies = std::iter::once(block.base_variant_name())
+        .chain(block.variants.keys().map(String::as_str))
+        .filter_map(|v| block.variant(v).map(|b| (v, b)));
+    let any_primary = bodies.clone().any(|(_, b)| b.primary.is_some());
+    for (variant, body) in bodies {
+        let bad = |reason: String| DesignError::Primary {
+            block: name.to_string(),
+            variant: variant.to_string(),
+            reason,
+        };
+        match body.primary {
+            Some(p) if !body.components.iter().any(|c| c.id() == p) => {
+                return Err(bad(format!("names `{p}`, which isn't an element of it")));
+            }
+            None if any_primary => {
+                return Err(bad("has no primary, though another variant has".into()));
+            }
+            _ => {}
+        }
+    }
     for (variant, body) in &block.variants {
         if *variant == block.base_variant_name() {
             return Err(DesignError::DuplicateId {
