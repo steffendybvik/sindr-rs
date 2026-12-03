@@ -62,15 +62,15 @@
 //! [`Circuit::place`] an instance: the block, and any it places, are copied
 //! into the circuit, which then stands on its own.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::circuit::{Circuit, CircuitElement};
 use crate::design::{
-    check_params, eval_param, Binding, Block, BlockParam, Instance, Limit, LimitKind, ParamValue,
-    Part, Pin, Provenance, Ratings, Thermal, Variant,
+    check_params, Binding, Block, BlockParam, Instance, Limit, LimitKind, ParamValue, Part,
+    PartBinding, Pin, Provenance, Ratings, Resolved, Scope, Thermal, Variant,
 };
 
 /// The newest file format this sindr reads: files of the same major
@@ -134,6 +134,8 @@ struct File {
     #[serde(default)]
     params: BTreeMap<String, BlockParam>,
     #[serde(default)]
+    derived: BTreeMap<String, String>,
+    #[serde(default)]
     body: Vec<toml::Value>,
     #[serde(default)]
     instances: Vec<InstanceFile>,
@@ -182,9 +184,11 @@ struct Header {
     #[serde(default)]
     datasheet: Option<String>,
     #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
     fields: BTreeMap<String, String>,
     #[serde(default)]
-    ratings: Ratings,
+    ratings: Option<toml::Value>,
     #[serde(default)]
     thermal: Option<Thermal>,
     #[serde(default)]
@@ -237,6 +241,8 @@ struct InstanceFile {
     variant: Option<String>,
     #[serde(default)]
     params: BTreeMap<String, toml::Value>,
+    #[serde(default)]
+    when: Option<String>,
 }
 
 /// A body read from a file: elements, with the fields that were
@@ -249,6 +255,7 @@ struct Body {
     bindings: Vec<Binding>,
     provenance: Option<Provenance>,
     primary: Option<String>,
+    when: BTreeMap<String, String>,
 }
 
 /// `(major, minor)` of a `"major.minor"` version.
@@ -336,14 +343,11 @@ impl Library {
 
         let probe = Block {
             params: file.params.clone(),
+            derived: file.derived.clone(),
             ..Block::default()
         };
         check_params(&name, &probe).map_err(|e| invalid(e.to_string()))?;
-        let defaults: HashMap<String, f64> = file
-            .params
-            .iter()
-            .map(|(k, p)| (k.to_ascii_lowercase(), p.default))
-            .collect();
+        let defaults = Scope::defaults(&probe).map_err(|e| invalid(format!("derived {e}")))?;
 
         let mut own =
             read_body(file.body, file.instances, file.parts, &defaults, strict).map_err(invalid)?;
@@ -397,6 +401,43 @@ impl Library {
             }
         }
 
+        let mut part_bindings = Vec::new();
+        let mut value = Some(header.name.clone());
+        if let Some(v) = header.value {
+            if is_expression(&v) {
+                let x = defaults
+                    .resolve(&v)
+                    .map_err(|e| invalid(format!("value: {e}")))?;
+                value = Some(match x {
+                    Resolved::Number(x) => crate::design::si_text(x),
+                    Resolved::Text(t) => t,
+                });
+                part_bindings.push(PartBinding::new("value", v));
+            } else {
+                value = Some(v);
+            }
+        }
+        let ratings = match header.ratings {
+            None => Ratings::default(),
+            Some(mut table) => {
+                let mut found = Vec::new();
+                take_expressions(&mut table, &mut Vec::new(), &mut found)
+                    .map_err(|e| invalid(format!("ratings: {e}")))?;
+                for (field, expr) in found {
+                    let x = defaults
+                        .resolve(&expr)
+                        .map_err(|e| invalid(format!("ratings.{}: {e}", field.join("."))))?;
+                    set_path(&mut table, &field, x);
+                    part_bindings.push(PartBinding::new(
+                        format!("ratings.{}", field.join(".")),
+                        expr,
+                    ));
+                }
+                table
+                    .try_into()
+                    .map_err(|e: toml::de::Error| invalid(format!("ratings: {}", e.message())))?
+            }
+        };
         let mut fields = header.fields;
         if let Some(d) = header.description {
             fields.entry("description".into()).or_insert(d);
@@ -433,16 +474,20 @@ impl Library {
                             bindings: b.bindings,
                             provenance: b.provenance,
                             primary: b.primary,
+                            when: b.when,
                         },
                     )
                 })
                 .collect(),
+            derived: file.derived,
+            when: own.when,
+            part_bindings,
             part: Some(Part {
-                value: Some(header.name.clone()),
+                value,
                 symbol: header.symbol,
                 footprint: header.footprint,
                 fields,
-                ratings: header.ratings,
+                ratings,
                 thermal: header.thermal,
                 pins: if physical { pins } else { Vec::new() },
                 limits,
@@ -526,7 +571,7 @@ fn read_body(
     elements: Vec<toml::Value>,
     instances: Vec<InstanceFile>,
     parts: BTreeMap<String, Part>,
-    defaults: &HashMap<String, f64>,
+    defaults: &Scope,
     strict: bool,
 ) -> Result<Body, String> {
     let mut body = Body {
@@ -540,10 +585,21 @@ fn read_body(
             .ok_or("an element without an `id`")?
             .to_string();
         let at = |e: String| format!("element `{id}`: {e}");
+        // `when` belongs to the body, not the element.
+        if let Some(when) = value.as_table_mut().and_then(|t| t.remove("when")) {
+            let when = when
+                .as_str()
+                .ok_or_else(|| at("`when` is an expression in quotes".into()))?;
+            defaults
+                .resolve(when)
+                .map_err(|e| at(format!("when: {e}")))?;
+            body.when.insert(id.clone(), when.to_string());
+        }
         let mut found = Vec::new();
         take_expressions(&mut value, &mut Vec::new(), &mut found).map_err(at)?;
         for (field, expr) in found {
-            let at_defaults = eval_param(&expr, defaults)
+            let at_defaults = defaults
+                .resolve(&expr)
                 .map_err(|e| at(format!("`{}`: {e}", field.join("."))))?;
             set_path(&mut value, &field, at_defaults);
             body.bindings
@@ -560,12 +616,19 @@ fn read_body(
         body.components.push(element);
     }
     for i in instances {
+        if let Some(when) = &i.when {
+            defaults
+                .resolve(when)
+                .map_err(|e| format!("instance `{}` when: {e}", i.id))?;
+            body.when.insert(i.id.clone(), when.clone());
+        }
         let mut instance = Instance::new(i.id, i.block, i.nodes);
         instance.nets = i.nets;
         instance.variant = i.variant;
         for (k, v) in i.params {
             let given = match v {
                 toml::Value::Float(x) => ParamValue::Number(x),
+                toml::Value::Boolean(b) => ParamValue::Bool(b),
                 toml::Value::Integer(x) => ParamValue::Number(x as f64),
                 toml::Value::String(s) => ParamValue::Expr(s),
                 other => {
@@ -654,13 +717,16 @@ fn take_expressions(
     Ok(())
 }
 
-fn set_path(value: &mut toml::Value, field: &[String], x: f64) {
+fn set_path(value: &mut toml::Value, field: &[String], x: Resolved) {
     let mut slot = Some(value);
     for segment in field {
         slot = slot.and_then(|v| v.get_mut(segment.as_str()));
     }
     if let Some(slot) = slot {
-        *slot = toml::Value::Float(x);
+        *slot = match x {
+            Resolved::Number(x) => toml::Value::Float(x),
+            Resolved::Text(t) => toml::Value::String(t),
+        };
     }
 }
 
