@@ -6210,6 +6210,44 @@ pub struct Block {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub primary: Option<String>,
+    /// Values worked out from the parameters, by name, for bindings to
+    /// use (`r_bottom = "{r_top / (vout / 1.25 - 1)}"`). They may use one
+    /// another; an instance can't set them.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub derived: BTreeMap<String, String>,
+    /// Elements and instances of the block's own body that are there only
+    /// when an expression of the parameters isn't zero, by id: a jumper, a
+    /// part fitted or not. A variant has its own.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub when: BTreeMap<String, String>,
+    /// Fields of the block's [`part`](Self::part) set from its parameters
+    /// per instance: `value` (a number becomes text, `"4.7k"`), `fields.x`,
+    /// or a rating (`ratings.voltage`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub part_bindings: Vec<PartBinding>,
+}
+
+/// A field of a block's part data set from its parameters per instance:
+/// [`Block::part_bindings`].
+pub struct PartBinding {
+    /// The field, as in the part's JSON (`value`, `ratings.voltage`).
+    pub field: String,
+    /// The value: an expression of the block's parameters.
+    pub expr: String,
+}
+
+impl PartBinding {
+    /// The part's `field` set to `expr`.
+    pub fn new(field: impl Into<String>, expr: impl Into<String>) -> Self { … }
 }
 
 /// What [`Block::base_variant`] is when it isn't set.
@@ -6271,6 +6309,13 @@ pub struct Variant {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub primary: Option<String>,
+    /// Elements and instances present only when an expression isn't zero,
+    /// as [`Block::when`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub when: BTreeMap<String, String>,
 }
 
 /// One variant of a block, borrowed: [`Block::variant`].
@@ -6289,6 +6334,8 @@ pub struct VariantRef<'a> {
     pub provenance: Option<&'a Provenance>,
     /// The element that takes the instance's own id.
     pub primary: Option<&'a str>,
+    /// Elements and instances present only when an expression isn't zero.
+    pub when: &'a BTreeMap<String, String>,
 }
 
 /// One placement of a [`Block`]: what an `X` line is in SPICE. Build one
@@ -6332,7 +6379,10 @@ pub struct Instance {
 pub enum ParamValue {
     /// A value.
     Number(f64),
-    /// An expression (`"4.7k"`, `"{vdd * 2}"`), braces optional.
+    /// A yes or no: 1 or 0 in expressions.
+    Bool(bool),
+    /// An expression (`"4.7k"`, `"{vdd * 2}"`), braces optional; for a
+    /// choice parameter, one of its choices.
     Expr(String),
 }
 
@@ -6381,8 +6431,17 @@ impl Instance {
 /// identifier (letters, digits and `_`, not starting with a digit), other
 /// than `pi` and `time`, and unique in the block without regard to case.
 pub struct BlockParam {
-    /// Its value when an instance doesn't set it.
-    pub default: f64,
+    /// Its value when an instance doesn't set it: a number, a yes or no
+    /// (a jumper fitted), or for a choice parameter one of its
+    /// [`choices`](Self::choices).
+    pub default: ParamValue,
+    /// The values a choice parameter may take (`["red", "green"]`). It is
+    /// text: it sets a string field whole (`color = "{colour}"`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub choices: Vec<String>,
     /// The lowest value an instance may set, inclusive.
     #[cfg_attr(
         feature = "serde",
@@ -6410,8 +6469,17 @@ pub struct BlockParam {
 }
 
 impl BlockParam {
-    /// A parameter defaulting to `default`, with no range.
+    /// A number parameter defaulting to `default`, with no range.
     pub fn new(default: f64) -> Self { … }
+
+    /// A yes-or-no parameter defaulting to `default`.
+    pub fn flag(default: bool) -> Self { … }
+
+    /// A choice parameter: one of `choices`, defaulting to `default`.
+    pub fn choice<S: Into<String>>(
+        default: impl Into<String>,
+        choices: impl IntoIterator<Item = S>,
+    ) -> Self { … }
 
     /// This parameter, limited to `min..=max`.
     pub fn with_range(mut self, min: f64, max: f64) -> Self { … }

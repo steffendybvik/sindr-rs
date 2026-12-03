@@ -508,8 +508,8 @@ fn provenance_survives_placing_and_json() {
 #[test]
 fn a_newer_minor_version_loads_with_its_new_keys_ignored() {
     let mut lib = Library::new();
-    let text =
-        one_resistor("").replace("format = \"1.0\"", "format = \"1.9\"") + "\n[derived]\nq = 1\n";
+    let text = one_resistor("").replace("format = \"1.0\"", "format = \"1.9\"")
+        + "\n[from_the_future]\nq = 1\n";
     assert!(lib.load_str(&text).is_ok());
 }
 
@@ -956,4 +956,127 @@ fn bad_limits_are_refused() {
     ] {
         assert!(lib.load_str(&file(bad)).is_err(), "{bad}");
     }
+}
+
+// ---- Parameters beyond numbers (SIN-306).
+
+fn board() -> Library {
+    let mut lib = library();
+    lib.load_str(
+        r#"
+format = "1.0"
+[part]
+name = "LED-BOARD"
+pins = ["IN", "GND"]
+value = "{r_led}"
+ratings = { power = "{0.25 * n}" }
+
+[params]
+colour = { default = "red", choices = ["red", "green"] }
+fitted = { default = true }
+n = { default = 1, min = 1, max = 4 }
+
+[derived]
+r_led = "{r_base * n}"
+r_base = "{220}"
+
+[[body]]
+type = "resistor"
+id = "R"
+nodes = ["IN", "A"]
+resistance = "{r_led}"
+[[body]]
+type = "led"
+id = "D"
+nodes = ["A", "GND"]
+color = "{colour}"
+[[body]]
+type = "resistor"
+id = "RB"
+nodes = ["IN", "GND"]
+resistance = 1e3
+when = "{fitted}"
+"#,
+    )
+    .unwrap();
+    lib
+}
+
+fn led_board(x: Instance) -> (Circuit, sindr::SimulationResult) {
+    let mut c = Circuit::new("gnd", vec![supply("V1", "in", 5.0)]);
+    c.place(&board(), x).unwrap();
+    let op = solve_op(&c).unwrap();
+    (c, op)
+}
+
+#[test]
+fn a_choice_sets_a_string_field_and_a_flag_fits_a_part() {
+    let b = || Instance::new("X1", "LED-BOARD", ["in", "gnd"]);
+    let (c, _) = led_board(b());
+    let flat = c.flatten().unwrap();
+    let ids: Vec<_> = flat.components.iter().map(|e| e.id().to_string()).collect();
+    assert!(ids.contains(&"X1.RB".into()), "fitted by default: {ids:?}");
+    let colour = |flat: &Circuit| {
+        flat.components.iter().find_map(|e| match e {
+            CircuitElement::Led(l) => Some(l.color.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(colour(&flat).as_deref(), Some("red"));
+
+    let (c, _) = led_board(
+        b().with_param_expr("colour", "green")
+            .with_param_expr("fitted", "0"),
+    );
+    let flat = c.flatten().unwrap();
+    assert_eq!(colour(&flat).as_deref(), Some("green"));
+    assert!(
+        !flat.components.iter().any(|e| e.id() == "X1.RB"),
+        "left off"
+    );
+    // Not one of the choices.
+    let mut c = Circuit::new("gnd", vec![supply("V1", "in", 5.0)]);
+    c.place(&board(), b().with_param_expr("colour", "blue"))
+        .unwrap();
+    assert!(matches!(c.flatten(), Err(DesignError::ParamValue { .. })));
+}
+
+#[test]
+fn derived_values_and_part_data_follow_the_parameters() {
+    let (c, op) = led_board(Instance::new("X1", "LED-BOARD", ["in", "gnd"]).with_param("n", 3.0));
+    let flat = c.flatten().unwrap();
+    let r = flat
+        .components
+        .iter()
+        .find_map(|e| match e {
+            CircuitElement::Resistor(r) if r.id == "X1.R" => Some(r.resistance),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(r, 660.0, "r_led = r_base * n, derived in either order");
+    let part = &flat.parts["X1"];
+    assert_eq!(part.value.as_deref(), Some("660"));
+    assert_eq!(part.ratings.power, Some(0.75));
+    let _ = op;
+}
+
+#[test]
+fn bad_kinds_are_refused() {
+    let mut lib = Library::new();
+    let file = |params: &str| {
+        format!(
+            "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"A\", \"B\"]\n[params]\n{params}\n\
+             [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"A\", \"B\"]\nresistance = 1\n"
+        )
+    };
+    for bad in [
+        r#"c = { default = "blue", choices = ["red"] }"#,
+        r#"c = { default = "red" }"#,
+        r#"f = { default = true, min = 0 }"#,
+        r#"n = { default = 1, choices = ["a"] }"#,
+    ] {
+        assert!(lib.load_str(&file(bad)).is_err(), "{bad}");
+    }
+    let circular = "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"A\"]\n[derived]\na = \"{b}\"\nb = \"{a}\"\n";
+    assert!(lib.load_str(circular).is_err());
 }
