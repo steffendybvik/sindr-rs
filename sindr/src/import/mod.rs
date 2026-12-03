@@ -122,7 +122,7 @@ use crate::handle::NodeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[cfg(feature = "spice")]
-mod subckt;
+pub(crate) mod subckt;
 
 use crate::circuit::{
     BjtModel, Circuit, CircuitElement, CrystalParams, DiodeModel, FerriteBeadParams, OpAmpModel,
