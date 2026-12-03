@@ -1555,6 +1555,7 @@ mod tests {
                 exceeded_for: None,
                 margin_percent: None,
                 status: crate::RatingStatus::Unverified,
+                on: None,
             }],
         };
         let merged = ok.merge(check_specs(&op, &[]).with_ratings(unsafe_ratings));
@@ -1846,6 +1847,7 @@ mod tests {
             exceeded_for: None,
             margin_percent: Some(50.0),
             status: crate::RatingStatus::Within,
+            on: None,
         };
         let ratings = |part: &str| RatingsReport {
             checks: vec![check(part)],

@@ -35,8 +35,11 @@ const TOLERANCE_KELVIN: f64 = 1e-3;
 /// is reported as runaway too.
 const MAX_ITERATIONS: usize = 1000;
 
+/// One heated part: the elements it heats (one, or every element of a
+/// placed part or module), under the part's id.
 struct Entry {
-    index: usize,
+    indices: Vec<usize>,
+    members: Vec<String>,
     id: String,
     rth: f64,
     cth: Option<f64>,
@@ -74,31 +77,64 @@ fn positive(id: &str, what: &str, value: f64) -> Result<f64, SimError> {
 }
 
 impl Heated {
-    /// The components of flat `circuit` with thermal data, or `None` when
-    /// there are none.
+    /// The heated parts of flat `circuit`, or `None` when there are none.
+    /// A part with thermal data heats the element with its id and every
+    /// element under it (`X1`, `X1.BD`, `X1.U1.Q2`) as one junction, which
+    /// takes their summed dissipation; an element under two such parts
+    /// belongs to the nearer one.
     pub(crate) fn from_circuit(circuit: &Circuit) -> Result<Option<Self>, SimError> {
-        let mut entries = Vec::new();
+        let heated: Vec<(&str, &Thermal)> = circuit
+            .parts
+            .iter()
+            .filter_map(|(id, p)| p.thermal.as_ref().map(|t| (id.as_str(), t)))
+            .collect();
+        if heated.is_empty() {
+            return Ok(None);
+        }
+        let mut groups: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
         for (index, element) in circuit.components.iter().enumerate() {
             let id = element.id();
-            let Some(thermal) = circuit.parts.get(id).and_then(|p| p.thermal) else {
+            let owner = heated
+                .iter()
+                .filter(|(key, _)| {
+                    id.strip_prefix(key)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                })
+                .max_by_key(|(key, _)| key.len());
+            if let Some((key, _)) = owner {
+                groups.entry(key).or_default().push(index);
+            }
+        }
+        let mut entries = Vec::new();
+        for (key, thermal) in heated {
+            let Some(indices) = groups.remove(key) else {
                 continue;
             };
-            entries.push(Self::entry(index, id, &thermal, element)?);
+            entries.push(Self::entry(indices, key, thermal, circuit)?);
         }
+        entries.sort_by_key(|e| e.indices[0]);
         Ok((!entries.is_empty()).then_some(Self { entries }))
     }
 
     fn entry(
-        index: usize,
+        indices: Vec<usize>,
         id: &str,
         thermal: &Thermal,
-        element: &CircuitElement,
+        circuit: &Circuit,
     ) -> Result<Entry, SimError> {
+        let members: Vec<String> = indices
+            .iter()
+            .map(|&i| circuit.components[i].id().to_string())
+            .collect();
+        let feeds_back = indices
+            .iter()
+            .any(|&i| temperature_mut(&mut circuit.components[i].clone()).is_some());
         let rth = thermal
             .resistance()
             .ok_or_else(|| SimError::component(id, "thermal needs rth_ja, or rth_jc and rth_ca"))?;
         Ok(Entry {
-            index,
+            indices,
+            members,
             id: id.to_string(),
             rth: positive(id, "resistance", rth)?,
             cth: thermal
@@ -106,7 +142,7 @@ impl Heated {
                 .map(|c| positive(id, "capacitance cth", c))
                 .transpose()?,
             ambient: positive(id, "ambient", thermal.ambient)?,
-            feeds_back: temperature_mut(&mut element.clone()).is_some(),
+            feeds_back,
         })
     }
 
@@ -119,12 +155,12 @@ impl Heated {
     /// flat circuit this was built from (or a clone of it).
     pub(crate) fn apply(&self, circuit: &mut Circuit, temps: &[f64]) {
         for (entry, &t) in self.entries.iter().zip(temps) {
-            if let Some(temperature) = circuit
-                .components
-                .get_mut(entry.index)
-                .and_then(temperature_mut)
-            {
-                *temperature = t;
+            for &index in &entry.indices {
+                if let Some(temperature) =
+                    circuit.components.get_mut(index).and_then(temperature_mut)
+                {
+                    *temperature = t;
+                }
             }
         }
     }
@@ -136,12 +172,14 @@ impl Heated {
         self.entries
             .iter()
             .map(|e| {
-                by_id
-                    .get(e.id.as_str())
-                    .copied()
+                e.members
+                    .iter()
+                    .filter_map(|m| by_id.get(m.as_str()).copied())
                     .filter(|p| p.is_finite())
-                    .unwrap_or(0.0)
-                    .max(0.0)
+                    // Only dissipation heats: a member delivering power
+                    // doesn't cool the others.
+                    .map(|p| p.max(0.0))
+                    .sum::<f64>()
             })
             .collect()
     }
