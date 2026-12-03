@@ -45,6 +45,7 @@ fn params(list: &[(&str, BlockParam)]) -> BTreeMap<String, BlockParam> {
     list.iter().map(|(n, p)| ((*n).into(), p.clone())).collect()
 }
 
+#[cfg(feature = "serde")]
 fn resistance(c: &Circuit, id: &str) -> f64 {
     let flat = c.flatten().unwrap();
     match flat.components.iter().find(|e| e.id() == id) {
@@ -71,6 +72,7 @@ fn builders_make_the_declarations_they_say() {
 }
 
 #[test]
+#[cfg(feature = "serde")] // binding into an element field goes through serde
 fn choices_and_flags_drive_bindings_and_presence() {
     let decl = params(&[
         ("size", BlockParam::choice("small", ["small", "big"])),
@@ -203,6 +205,7 @@ fn bad_bindings_and_conditions_are_refused() {
 }
 
 #[test]
+#[cfg(feature = "serde")]
 fn a_zero_value_binds_as_plain_zero() {
     let c = placed(params(&[("k", BlockParam::new(0.0))]), &[], |b| {
         b.part = Some(Part::default());
