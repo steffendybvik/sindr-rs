@@ -237,6 +237,7 @@ impl Block {
                 provenance: self.provenance.as_ref(),
                 primary: self.primary.as_deref(),
                 when: &self.when,
+                model_ref: None,
             });
         }
         self.variants.get(name).map(|v| VariantRef {
@@ -248,6 +249,7 @@ impl Block {
             provenance: v.provenance.as_ref(),
             primary: v.primary.as_deref(),
             when: &v.when,
+            model_ref: v.model_ref.as_ref(),
         })
     }
 
@@ -315,6 +317,52 @@ pub struct Variant {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub when: BTreeMap<String, String>,
+    /// The vendor model this variant is, by reference. Until
+    /// [`Circuit::place`](crate::Circuit::place) reads the model into the
+    /// body, picking the variant is [`DesignError::ModelNotLoaded`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub model_ref: Option<ModelRef>,
+}
+
+/// A vendor's SPICE model of a part, by reference: [`Variant::model_ref`].
+/// The file itself is never part of the block; a library's resolver finds
+/// it when an instance is placed.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModelRef {
+    /// The model file, as the library's resolver knows it (`lm358.lib`).
+    pub file: String,
+    /// The `.subckt` in it, matched without regard to case.
+    pub name: String,
+    /// The part pin each of the model's ports binds to, in the model's
+    /// port order. [`ModelRef::UNUSED`] marks a port with no part pin (a
+    /// thermal node, a test pin): it gets a net of its own, tied to ground
+    /// through a pin's leakage. A part pin left out isn't connected to the
+    /// model.
+    pub pins: Vec<String>,
+}
+
+impl ModelRef {
+    /// A model port with no part pin.
+    pub const UNUSED: &'static str = "~";
+
+    /// `.subckt` `name` in `file`, with `pins` the part pin of each port.
+    pub fn new<P: Into<String>>(
+        file: impl Into<String>,
+        name: impl Into<String>,
+        pins: impl IntoIterator<Item = P>,
+    ) -> Self {
+        Self {
+            file: file.into(),
+            name: name.into(),
+            pins: pins.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 /// One variant of a block, borrowed: [`Block::variant`].
@@ -337,6 +385,15 @@ pub struct VariantRef<'a> {
     pub primary: Option<&'a str>,
     /// Elements and instances present only when an expression isn't zero.
     pub when: &'a BTreeMap<String, String>,
+    /// The vendor model it is, by reference.
+    pub model_ref: Option<&'a ModelRef>,
+}
+
+impl VariantRef<'_> {
+    /// A vendor model by reference whose body hasn't been read yet.
+    pub fn is_unloaded(&self) -> bool {
+        self.model_ref.is_some() && self.components.is_empty() && self.instances.is_empty()
+    }
 }
 
 /// One placement of a [`Block`]: what an `X` line is in SPICE. Build one
@@ -1246,6 +1303,19 @@ pub enum DesignError {
         /// What is wrong.
         reason: String,
     },
+    /// An instance picks a vendor model variant whose model file hasn't
+    /// been read: place it from a library that can find the file.
+    #[error("instance `{instance}` picks variant `{variant}` of block `{block}`, whose vendor model `{file}` isn't loaded")]
+    ModelNotLoaded {
+        /// Full path of the instance.
+        instance: String,
+        /// The block it places.
+        block: String,
+        /// The variant.
+        variant: String,
+        /// The model file it names.
+        file: String,
+    },
     /// A part's limit names pins it doesn't have, the wrong number of
     /// them, or no usable bound.
     #[error("block `{block}` has a limit that {reason}")]
@@ -1420,6 +1490,14 @@ impl<'a> Expander<'a> {
                 block: instance.block.clone(),
                 variant: picked.to_string(),
             })?;
+        if let (true, Some(m)) = (body.is_unloaded(), body.model_ref) {
+            return Err(DesignError::ModelNotLoaded {
+                instance: path,
+                block: instance.block.clone(),
+                variant: picked.to_string(),
+                file: m.file.clone(),
+            });
+        }
         check_unique(body.components, body.instances, || {
             if block.variants.is_empty() {
                 format!("block `{}`", instance.block)
@@ -2013,7 +2091,9 @@ fn join(path: &str, name: &str) -> String {
 fn check_variants(name: &str, block: &Block) -> Result<(), DesignError> {
     let bodies = std::iter::once(block.base_variant_name())
         .chain(block.variants.keys().map(String::as_str))
-        .filter_map(|v| block.variant(v).map(|b| (v, b)));
+        .filter_map(|v| block.variant(v).map(|b| (v, b)))
+        // An unread vendor model has no elements to check yet.
+        .filter(|(_, b)| !b.is_unloaded());
     let any_primary = bodies.clone().any(|(_, b)| b.primary.is_some());
     for (variant, body) in bodies {
         let bad = |reason: String| DesignError::Primary {
