@@ -10,7 +10,7 @@
 //!
 //! [part]                    # or [module]
 //! name = "R-0603"
-//! pins = ["1", "2"]
+//! pins = [{ name = "1", numbers = ["1"] }, { name = "2", numbers = ["2"] }]
 //! footprint = "Resistor_SMD:R_0603_1608Metric"
 //! ratings = { power = 0.1 }
 //!
@@ -36,6 +36,11 @@
 //!   starting with `x-` are kept for other tools and ignored. A file of a
 //!   newer minor version than [`FORMAT`] may have keys this sindr doesn't
 //!   know; they are ignored.
+//! - A pin is a name, or `{ name, numbers, type }`: the datasheet's
+//!   numbers that carry it (a tab is a second number on its pin) and its
+//!   electrical type ([`PinKind`](crate::design::PinKind)). The names are
+//!   the block's ports. An instance in a module binds nets by position
+//!   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`).
 //! - Parameter names are identifiers, not `pi` or `time`, and unique
 //!   without regard to case. Defaults are finite and inside their range.
 //! - A variant may carry `provenance = { source = "fitted", verified =
@@ -53,8 +58,8 @@ use serde::Deserialize;
 
 use crate::circuit::{Circuit, CircuitElement};
 use crate::design::{
-    check_params, eval_param, Binding, Block, BlockParam, Instance, ParamValue, Part, Provenance,
-    Ratings, Thermal, Variant,
+    check_params, eval_param, Binding, Block, BlockParam, Instance, ParamValue, Part, Pin,
+    Provenance, Ratings, Thermal, Variant,
 };
 
 /// The newest file format this sindr reads: files of the same major
@@ -129,10 +134,30 @@ struct File {
     extra: BTreeMap<String, toml::Value>,
 }
 
+/// A pin as a file writes it: a name, or a table with numbers and type.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PinFile {
+    Name(String),
+    Full(Pin),
+}
+
+impl PinFile {
+    fn into_pin(self) -> Pin {
+        match self {
+            PinFile::Name(name) => Pin {
+                name,
+                ..Pin::default()
+            },
+            PinFile::Full(pin) => pin,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Header {
     name: String,
-    pins: Vec<String>,
+    pins: Vec<PinFile>,
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
@@ -172,7 +197,10 @@ struct VariantFile {
 struct InstanceFile {
     id: String,
     block: String,
+    #[serde(default)]
     nodes: Vec<String>,
+    #[serde(default)]
+    nets: BTreeMap<String, String>,
     #[serde(default)]
     variant: Option<String>,
     #[serde(default)]
@@ -236,6 +264,23 @@ impl Library {
             name: name.clone(),
             reason,
         };
+        let pins: Vec<Pin> = header.pins.into_iter().map(PinFile::into_pin).collect();
+        let mut names = std::collections::HashSet::new();
+        let mut numbers = std::collections::HashSet::new();
+        for pin in &pins {
+            if pin.name.is_empty() || !names.insert(pin.name.as_str()) {
+                return Err(invalid(format!(
+                    "pin `{}` is empty or named twice",
+                    pin.name
+                )));
+            }
+            if let Some(n) = pin.numbers.iter().find(|n| !numbers.insert(n.as_str())) {
+                return Err(invalid(format!("pin number `{n}` is on two pins")));
+            }
+        }
+        let ports: Vec<String> = pins.iter().map(|p| p.name.clone()).collect();
+        // Names alone (`pins = ["A", "K"]`) are ports, not physical pins.
+        let physical = pins.iter().any(|p| !p.numbers.is_empty());
         if strict {
             known_keys("the file", &file.extra).map_err(invalid)?;
             known_keys("[part]", &header.extra).map_err(invalid)?;
@@ -302,7 +347,7 @@ impl Library {
                 .or_insert_with(|| "module".into());
         }
         let block = Block {
-            ports: header.pins.clone(),
+            ports: ports.clone(),
             components: own.components,
             instances: own.instances,
             parts: own.parts,
@@ -317,7 +362,7 @@ impl Library {
                     (
                         k,
                         Variant {
-                            ports: header.pins.clone(),
+                            ports: ports.clone(),
                             components: b.components,
                             instances: b.instances,
                             parts: b.parts,
@@ -334,6 +379,7 @@ impl Library {
                 fields,
                 ratings: header.ratings,
                 thermal: header.thermal,
+                pins: if physical { pins } else { Vec::new() },
                 ..Part::default()
             }),
         };
@@ -449,6 +495,7 @@ fn read_body(
     }
     for i in instances {
         let mut instance = Instance::new(i.id, i.block, i.nodes);
+        instance.nets = i.nets;
         instance.variant = i.variant;
         for (k, v) in i.params {
             let given = match v {
