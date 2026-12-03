@@ -291,6 +291,14 @@ pub struct Instance {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub params: BTreeMap<String, ParamValue>,
+    /// The caller's nets by the block's port (pin) name, instead of
+    /// [`nodes`](Self::nodes) by position: every port bound once. An
+    /// instance uses one or the other.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub nets: BTreeMap<String, String>,
 }
 
 /// An instance's value for a block parameter: a number, or an expression
@@ -321,7 +329,70 @@ impl Instance {
             nodes: nodes.into_iter().map(Into::into).collect(),
             variant: None,
             params: BTreeMap::new(),
+            nets: BTreeMap::new(),
         }
+    }
+
+    /// An instance of `block` with nets bound to its ports by name:
+    /// `[("VIN", "vbus"), ("VOUT", "3v3"), ("GND", "gnd")]`.
+    pub fn named<P: Into<String>, N: Into<String>>(
+        id: impl Into<String>,
+        block: impl Into<String>,
+        nets: impl IntoIterator<Item = (P, N)>,
+    ) -> Self {
+        let mut instance = Self::new(id, block, Vec::<String>::new());
+        instance.nets = nets
+            .into_iter()
+            .map(|(p, n)| (p.into(), n.into()))
+            .collect();
+        instance
+    }
+
+    /// The nets bound to `block`'s ports, in port order: [`nodes`](Self::nodes),
+    /// or [`nets`](Self::nets) read by port name.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::PinBinding`] for an instance with both, a port
+    /// [`nets`](Self::nets) leaves unbound or a name that isn't a port, and
+    /// [`DesignError::PortCount`] for the wrong number of `nodes`.
+    pub fn bound_nets<'a>(
+        &'a self,
+        block: &Block,
+        path: &str,
+    ) -> Result<Vec<&'a str>, DesignError> {
+        let bad = |reason: String| DesignError::PinBinding {
+            instance: path.to_string(),
+            block: self.block.clone(),
+            reason,
+        };
+        if self.nets.is_empty() {
+            if block.ports.len() != self.nodes.len() {
+                return Err(DesignError::PortCount {
+                    instance: path.to_string(),
+                    block: self.block.clone(),
+                    expected: block.ports.len(),
+                    got: self.nodes.len(),
+                });
+            }
+            return Ok(self.nodes.iter().map(String::as_str).collect());
+        }
+        if !self.nodes.is_empty() {
+            return Err(bad("binds nets both by position and by name".into()));
+        }
+        if let Some(extra) = self.nets.keys().find(|k| !block.ports.contains(k)) {
+            return Err(bad(format!("names `{extra}`, which isn't a pin")));
+        }
+        block
+            .ports
+            .iter()
+            .map(|port| {
+                self.nets
+                    .get(port)
+                    .map(String::as_str)
+                    .ok_or_else(|| bad(format!("leaves pin `{port}` unconnected")))
+            })
+            .collect()
     }
 
     /// This instance, setting the block's parameter `name` to `value`.
@@ -544,6 +615,76 @@ pub struct Part {
     /// the power it dissipates; see [`Thermal`].
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub thermal: Option<Thermal>,
+    /// The part's physical pins: each a name (a port of its block), the
+    /// datasheet numbers that carry it (a tab and its pin, two GND
+    /// terminals) and its electrical type.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub pins: Vec<Pin>,
+}
+
+/// A physical pin of a part: [`Part::pins`].
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Pin {
+    /// Its name, as the datasheet gives it, and the block's port.
+    pub name: String,
+    /// The package's pin numbers that carry it (`["2", "4"]` for a
+    /// regulator's output and tab).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub numbers: Vec<String>,
+    /// Its electrical type, for an editor's checks. The solver ignores it.
+    #[cfg_attr(feature = "serde", serde(default, rename = "type"))]
+    pub kind: PinKind,
+}
+
+impl Pin {
+    /// Pin `name` on package pins `numbers`, of type `kind`.
+    pub fn new<S: Into<String>>(
+        name: impl Into<String>,
+        numbers: impl IntoIterator<Item = S>,
+        kind: PinKind,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            numbers: numbers.into_iter().map(Into::into).collect(),
+            kind,
+        }
+    }
+}
+
+/// A pin's electrical type, as a schematic editor's checks use it.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PinKind {
+    /// A resistor's or capacitor's terminal: no direction.
+    #[default]
+    Passive,
+    /// An input.
+    Input,
+    /// An output.
+    Output,
+    /// Either way.
+    Bidirectional,
+    /// A supply input.
+    PowerIn,
+    /// A supply output.
+    PowerOut,
+    /// An open-collector or open-drain output.
+    OpenCollector,
+    /// Not connected inside.
+    NoConnect,
 }
 
 /// A part's thermal path to ambient, for self-heating.
@@ -828,6 +969,17 @@ pub enum DesignError {
         /// Why.
         reason: String,
     },
+    /// An instance binding nets by pin name names a pin the block doesn't
+    /// have, leaves one unbound, or also binds by position.
+    #[error("instance `{instance}` of block `{block}` {reason}")]
+    PinBinding {
+        /// Full path of the instance.
+        instance: String,
+        /// The block it places.
+        block: String,
+        /// What is wrong.
+        reason: String,
+    },
     /// Instances nest deeper than [`MAX_DEPTH`].
     #[error("instance `{instance}` is nested more than {MAX_DEPTH} levels deep")]
     TooDeep {
@@ -965,14 +1117,7 @@ impl<'a> Expander<'a> {
                     instance: path.clone(),
                     block: instance.block.clone(),
                 })?;
-        if block.ports.len() != instance.nodes.len() {
-            return Err(DesignError::PortCount {
-                instance: path,
-                block: instance.block.clone(),
-                expected: block.ports.len(),
-                got: instance.nodes.len(),
-            });
-        }
+        let bound = instance.bound_nets(block, &path)?;
         if self.stack.len() >= MAX_DEPTH {
             return Err(DesignError::TooDeep { instance: path });
         }
@@ -1002,7 +1147,7 @@ impl<'a> Expander<'a> {
         let ports: HashMap<&str, String> = block
             .ports
             .iter()
-            .zip(&instance.nodes)
+            .zip(bound)
             .map(|(port, net)| (port.as_str(), self.net(net, parent, parent_ports)))
             .collect();
         check_params(&instance.block, block)?;
