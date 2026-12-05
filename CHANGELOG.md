@@ -78,8 +78,8 @@ transient that gets past a Newton failure in fewer steps.
 - A PMOS read from JSON without `params` gets PMOS parameters; it used to
   get NMOS ones and conduct with its gate at its source.
 - `.param` nesting tops out at about 85 parentheses (was 128).
-- A `.param` function whose value is too large says it overflows, not
-  that it has no real value.
+- A `.param` function whose value is infinite (`exp(800)`, `ln(0)`) says
+  so, not that it has no real value.
 
 ## [0.3.2]
 

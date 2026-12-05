@@ -1714,6 +1714,7 @@ These are gaps a SPICE user would reasonably expect. They are plausible addition
 #### Self-heating & thermal
 
 - **Self-heating is one thermal RC per part.** A part with `Part::thermal` runs at `ambient + P·Rθ` (iterated to a balance in DC, a thermal RC state in transient). There's no thermal coupling between parts (a shared heatsink, neighbours on a board), and no multi-pole Foster/Cauer ladder for the junction-to-case path.
+- **A part heats by the net power entering its pins.** Several elements in one part (`X1.Q2`, `X1.BD`) share one junction, heated by their summed signed power, so power an internal source passes on to a load outside isn't counted as heat; that's right for a regulator or a behavioural stage. A battery is the exception: its own I²R loss isn't separate from what it delivers, so a battery, or a part containing one that drives a load outside, doesn't heat. Give the loss its own resistor if it matters.
 - **Only junction devices and the thermistor feel their temperature:** diodes, LEDs, Zeners, Schottkys, photodiodes, BJTs and thermistors. MOSFETs, JFETs, IGBTs and resistors report a junction temperature (and so get Tj-max checks), but their models have no temperature in them, so heating doesn't move their operating point. Power-MOSFET and IGBT runaway is not predicted.
 - **An LED's temperature coefficient is one typical figure:** Vf falls 2 mV/K at its rated 20 mA for every colour, from an effective EG per colour. Real parts range from about −1.5 to −4 mV/K.
 - **Self-heating applies to `solve_op`, `solve_circuit`, `solve_transient` and `dc_sweep`** (and the same on a `Solver`), to `temperature_sweep`, which sets the ambient, and to the bias point of AC, `.tf`, `.sens` and `.noise`, which linearise each device at its balanced junction temperature. Each DC sweep point balances on its own.
@@ -7026,9 +7027,9 @@ pub enum DesignError {
     },
     /// A part's limit names pins it doesn't have, the wrong number of
     /// them, or no usable bound.
-    #[error("block `{block}` has a limit that {reason}")]
+    #[error("`{block}` has a limit that {reason}")]
     BadLimit {
-        /// The block.
+        /// The block, or the instance whose own part data has the limit.
         block: String,
         /// What is wrong.
         reason: String,
