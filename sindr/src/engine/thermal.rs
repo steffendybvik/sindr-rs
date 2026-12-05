@@ -52,6 +52,13 @@ pub(crate) struct Heated {
     entries: Vec<Entry>,
 }
 
+/// The junction temperature `element_id` runs at: its nearest heated
+/// part's (`X1.U1.Q2` takes `X1`'s), as [`Heated::from_circuit`] groups it.
+pub(crate) fn junction_of(temps: &HashMap<String, f64>, element_id: &str) -> Option<f64> {
+    std::iter::successors(Some(element_id), |id| id.rfind('.').map(|dot| &id[..dot]))
+        .find_map(|id| temps.get(id).copied())
+}
+
 pub(crate) fn temperature_mut(element: &mut CircuitElement) -> Option<&mut f64> {
     match element {
         CircuitElement::Diode(Diode { temperature, .. })
