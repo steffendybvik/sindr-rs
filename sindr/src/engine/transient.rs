@@ -1996,11 +1996,11 @@ impl StepPrep {
     }
 }
 
-/// Solves one transient step: a single linear solve, or Newton–Raphson when
-/// the circuit has nonlinear devices.
 /// How much a step shrinks when Newton fails on it.
 const NEWTON_CUT: f64 = 8.0;
 
+/// Solves one transient step: a single linear solve, or Newton–Raphson when
+/// the circuit has nonlinear devices.
 struct StepSolver<'a> {
     /// The run's system, cleared for every Newton iteration and step.
     system: &'a Mutex<Option<MnaSystem>>,

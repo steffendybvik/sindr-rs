@@ -176,10 +176,11 @@ impl Heated {
                     .iter()
                     .filter_map(|m| by_id.get(m.as_str()).copied())
                     .filter(|p| p.is_finite())
-                    // Only dissipation heats: a member delivering power
-                    // doesn't cool the others.
-                    .map(|p| p.max(0.0))
+                    // Signed, so power an internal source passes on to the
+                    // load isn't counted as heat: the total is what enters
+                    // the part's pins, as the power limit reads it.
                     .sum::<f64>()
+                    .max(0.0)
             })
             .collect()
     }
