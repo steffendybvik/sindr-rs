@@ -826,6 +826,14 @@ fn non_finite(value: &toml::Value, at: &mut Vec<String>) -> Option<String> {
     }
 }
 
+fn is_empty(v: &toml::Value) -> bool {
+    match v {
+        toml::Value::Table(t) => t.is_empty(),
+        toml::Value::Array(a) => a.is_empty(),
+        _ => false,
+    }
+}
+
 /// A key written under an element that its read-back form doesn't have:
 /// a field the element doesn't know.
 fn unknown_field(
@@ -843,6 +851,8 @@ fn unknown_field(
         at.push(k.clone());
         match back.get(k) {
             Some(inner) => unknown_field(v, inner, at)?,
+            // An empty table or list writes nothing back: `fields = {}`.
+            None if is_empty(v) => {}
             None => return Err(format!("has no field `{}`", at.join("."))),
         }
         at.pop();

@@ -322,8 +322,18 @@ fn a_misspelt_rating_thermal_or_part_key_is_refused() {
         let err = Library::new().load_str(&text).unwrap_err().to_string();
         assert!(err.contains(key), "{err}");
     }
+    // Empty tables and lists are fine: they write nothing back.
+    for header in [
+        "ratings = { power = 0.1 }",
+        "fields = {}\nratings = {}\nlimits = []",
+    ] {
+        assert!(
+            Library::new().load_str(&with_header(header)).is_ok(),
+            "{header}"
+        );
+    }
     assert!(Library::new()
-        .load_str(&with_header("ratings = { power = 0.1 }"))
+        .load_str(&one_resistor("[parts.R]\nfields = {}\n"))
         .is_ok());
 }
 
