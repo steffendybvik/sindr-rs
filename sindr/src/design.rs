@@ -1318,9 +1318,9 @@ pub enum DesignError {
     },
     /// A part's limit names pins it doesn't have, the wrong number of
     /// them, or no usable bound.
-    #[error("block `{block}` has a limit that {reason}")]
+    #[error("`{block}` has a limit that {reason}")]
     BadLimit {
-        /// The block.
+        /// The block, or the instance whose own part data has the limit.
         block: String,
         /// What is wrong.
         reason: String,
@@ -1540,9 +1540,17 @@ impl<'a> Expander<'a> {
             None => None,
         };
         if let Some(part) = &bound_part {
-            // The user's own entry for the instance wins, as it does in
-            // `parts`, so its limits are the ones checked and sensed.
-            let part = self.design.parts.get(&path).unwrap_or(part);
+            // An entry already in `parts` for the instance (the user's, or a
+            // parent module's `[parts.U1]`) wins, as it does there, so its
+            // limits are the ones checked and sensed, and a bad one is
+            // reported against the instance rather than the block.
+            let own = self.out.parts.get(&path);
+            let named = if own.is_some() {
+                path.clone()
+            } else {
+                instance.block.clone()
+            };
+            let part = own.unwrap_or(part).clone();
             let outside: HashMap<String, String> = ports
                 .iter()
                 .map(|(p, n)| ((*p).to_string(), n.clone()))
@@ -1551,7 +1559,7 @@ impl<'a> Expander<'a> {
             for limit in &part.limits {
                 if let Some(reason) = limit.problem(&block.ports) {
                     return Err(DesignError::BadLimit {
-                        block: instance.block.clone(),
+                        block: named,
                         reason,
                     });
                 }
@@ -1572,13 +1580,16 @@ impl<'a> Expander<'a> {
                             waveform: None,
                         },
                     ));
-                    *ports.get_mut(pin).expect("`problem` checked it's a port") = inside;
+                    // `problem` checked the pin is a port.
+                    for (_, net) in ports.iter_mut().filter(|(p, _)| **p == pin) {
+                        net.clone_from(&inside);
+                    }
                     sense.insert(pin.to_string(), id);
                 }
             }
             self.placed.push(Placed {
                 path: path.clone(),
-                part: part.clone(),
+                part,
                 nets: outside,
                 sense,
             });

@@ -382,6 +382,37 @@ fn the_users_own_part_has_its_limits_checked() {
 }
 
 #[test]
+fn a_parent_modules_part_data_is_the_one_checked() {
+    // `Y` is a module holding `X1`, with its own `[parts.X1]` carrying a
+    // bad limit: that's the part checked, and the error names the instance.
+    let mut c = overridden(Part::default());
+    c.parts.clear();
+    let x1 = c.instances.remove(0);
+    c.blocks.insert(
+        "M".into(),
+        Block {
+            ports: vec!["out".into()],
+            instances: vec![x1],
+            parts: [(
+                "X1".to_string(),
+                Part {
+                    limits: vec![Limit::voltage("A", "NOPE", 6.0)],
+                    ..Part::default()
+                },
+            )]
+            .into(),
+            ..Block::default()
+        },
+    );
+    c.instances.push(Instance::new("Y", "M", ["out"]));
+    let e = c.flatten().unwrap_err();
+    assert!(
+        matches!(&e, DesignError::BadLimit { block, .. } if block == "Y.X1"),
+        "{e}"
+    );
+}
+
+#[test]
 fn the_users_own_current_limit_is_measured() {
     let c = overridden(Part {
         limits: vec![Limit::current("A", 1e-3)],
