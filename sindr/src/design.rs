@@ -2044,17 +2044,15 @@ where
         let Value::Object(table) = slot else {
             return Err(format!("isn't a field: `{}` is inside a value", path[0]));
         };
-        match path {
-            [last] => {
-                if matches!(*last, "id" | "type" | "nodes") {
-                    return Err("can't be set from a parameter".into());
-                }
-                table.insert((*last).to_string(), value);
-                Ok(())
-            }
-            [first, rest @ ..] => put(table.entry(*first).or_insert(Value::Null), rest, value),
-            [] => Err("names no field".into()),
+        let (&first, rest) = path.split_first().ok_or("names no field")?;
+        if !rest.is_empty() {
+            return put(table.entry(first).or_insert(Value::Null), rest, value);
         }
+        if matches!(first, "id" | "type" | "nodes") {
+            return Err("can't be set from a parameter".into());
+        }
+        table.insert(first.to_string(), value);
+        Ok(())
     }
     let value = match value {
         Resolved::Number(x) => Value::from(x),
