@@ -49,6 +49,7 @@
 //!   it as one junction.
 //! - Parameter names are identifiers, not `pi` or `time`, and unique
 //!   without regard to case. Defaults are finite and inside their range.
+//!   No number in a file is `nan` or `inf`.
 //! - Everything inside an instance is named under it (`X1.U1`), except
 //!   the variant's `primary` element, which takes the instance's own id
 //!   (`Q1` for the channel, `Q1.BD` for its body diode). If one variant
@@ -80,7 +81,7 @@ use serde::Deserialize;
 use crate::circuit::{Circuit, CircuitElement};
 use crate::design::{
     check_params, Binding, Block, BlockParam, Instance, Limit, LimitKind, ModelRef, ModelSource,
-    ParamValue, Part, PartBinding, Pin, Provenance, Ratings, Resolved, Scope, Thermal, Variant,
+    ParamValue, Part, PartBinding, Pin, Provenance, Ratings, Resolved, Scope, Variant,
 };
 
 /// The newest file format this sindr reads: files of the same major
@@ -174,7 +175,7 @@ struct File {
     #[serde(default)]
     instances: Vec<InstanceFile>,
     #[serde(default)]
-    parts: BTreeMap<String, Part>,
+    parts: BTreeMap<String, toml::Value>,
     #[serde(default)]
     variants: BTreeMap<String, VariantFile>,
     #[serde(flatten)]
@@ -224,7 +225,7 @@ struct Header {
     #[serde(default)]
     ratings: Option<toml::Value>,
     #[serde(default)]
-    thermal: Option<Thermal>,
+    thermal: Option<toml::Value>,
     #[serde(default)]
     limits: Vec<LimitFile>,
     #[serde(flatten)]
@@ -259,7 +260,7 @@ struct VariantFile {
     #[serde(default)]
     instances: Vec<InstanceFile>,
     #[serde(default)]
-    parts: BTreeMap<String, Part>,
+    parts: BTreeMap<String, toml::Value>,
     #[serde(flatten)]
     extra: BTreeMap<String, toml::Value>,
 }
@@ -297,7 +298,9 @@ impl ModelRefFile {
                         .ok_or_else(|| {
                             format!("model port `{port}` isn't a number from 1 to the port count")
                         })?;
-                    *slot = Some(pin);
+                    if slot.replace(pin).is_some() {
+                        return Err(format!("model port `{port}` is given twice"));
+                    }
                 }
                 pins.into_iter().flatten().collect()
             }
@@ -391,6 +394,12 @@ impl Library {
             name: name.clone(),
             reason,
         };
+        // Read again untyped to find a `nan` or `inf` wherever it is.
+        let raw: toml::Value =
+            toml::from_str(text).map_err(|e| LibraryError::Syntax(e.to_string()))?;
+        if let Some(at) = non_finite(&raw, &mut Vec::new()) {
+            return Err(invalid(format!("`{at}` isn't a finite number")));
+        }
         let pins: Vec<Pin> = header.pins.into_iter().map(PinFile::into_pin).collect();
         let mut names = std::collections::HashSet::new();
         let mut numbers = std::collections::HashSet::new();
@@ -520,6 +529,11 @@ impl Library {
                 value = Some(v);
             }
         }
+        let thermal = header
+            .thermal
+            .map(|t| read_checked(t, strict))
+            .transpose()
+            .map_err(|e| invalid(format!("thermal {e}")))?;
         let ratings = match header.ratings {
             None => Ratings::default(),
             Some(mut table) => {
@@ -536,9 +550,7 @@ impl Library {
                         expr,
                     ));
                 }
-                table
-                    .try_into()
-                    .map_err(|e: toml::de::Error| invalid(format!("ratings: {}", e.message())))?
+                read_checked(table, strict).map_err(|e| invalid(format!("ratings {e}")))?
             }
         };
         let mut fields = header.fields;
@@ -592,7 +604,7 @@ impl Library {
                 footprint: header.footprint,
                 fields,
                 ratings,
-                thermal: header.thermal,
+                thermal,
                 pins: if physical { pins } else { Vec::new() },
                 limits,
                 ..Part::default()
@@ -701,14 +713,15 @@ fn collect_toml(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), LibraryError> 
 fn read_body(
     elements: Vec<toml::Value>,
     instances: Vec<InstanceFile>,
-    parts: BTreeMap<String, Part>,
+    parts: BTreeMap<String, toml::Value>,
     defaults: &Scope,
     strict: bool,
 ) -> Result<Body, String> {
-    let mut body = Body {
-        parts,
-        ..Body::default()
-    };
+    let mut body = Body::default();
+    for (id, part) in parts {
+        let part = read_checked(part, strict).map_err(|e| format!("[parts.{id}] {e}"))?;
+        body.parts.insert(id, part);
+    }
     for mut value in elements {
         let id = value
             .get("id")
@@ -775,6 +788,42 @@ fn read_body(
         body.instances.push(instance);
     }
     Ok(body)
+}
+
+/// `value` read as a `T`; with `strict`, a key it doesn't know is an error.
+fn read_checked<T>(value: toml::Value, strict: bool) -> Result<T, String>
+where
+    T: serde::de::DeserializeOwned + serde::Serialize,
+{
+    let written = strict.then(|| value.clone());
+    let read: T = value
+        .try_into()
+        .map_err(|e: toml::de::Error| format!("doesn't read: {}", e.message()))?;
+    if let Some(written) = written {
+        let back = serde_json::to_value(&read).map_err(|e| e.to_string())?;
+        unknown_field(&written, &back, &mut Vec::new())?;
+    }
+    Ok(read)
+}
+
+/// The first number in `value` that isn't finite, by its path: no part
+/// value is `nan` or `inf`, and JSON can't carry one.
+fn non_finite(value: &toml::Value, at: &mut Vec<String>) -> Option<String> {
+    let mut inside = |key: String, v: &toml::Value| {
+        at.push(key);
+        let found = non_finite(v, at);
+        at.pop();
+        found
+    };
+    match value {
+        toml::Value::Float(x) if !x.is_finite() => Some(at.join(".")),
+        toml::Value::Table(t) => t.iter().find_map(|(k, v)| inside(k.clone(), v)),
+        toml::Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .find_map(|(i, v)| inside(i.to_string(), v)),
+        _ => None,
+    }
 }
 
 /// A key written under an element that its read-back form doesn't have:
