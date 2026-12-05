@@ -50,7 +50,7 @@ def main() -> int:
     ap.add_argument(
         "--must-match",
         action="store_true",
-        help="fail when no case is in both, as a rerun's filter that matched nothing",
+        help="fail unless every case is in both, as a rerun's filter must match",
     )
     args = ap.parse_args()
 
@@ -60,6 +60,9 @@ def main() -> int:
     if not shared:
         print("no benchmark appears in both baselines; nothing to compare")
         return 1 if args.must_match else 0
+    if args.must_match and (missing := sorted(base.keys() ^ head.keys())):
+        print("in only one baseline, so not compared: " + ", ".join(missing))
+        return 1
 
     regressed = []
     print(f"| case | {args.base} | {args.head} | change |")
