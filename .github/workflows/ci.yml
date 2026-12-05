@@ -219,7 +219,7 @@ jobs:
           git checkout -q ${{ github.event.pull_request.head.sha }}
           cargo bench -q -p sindr --features spice --bench transient --bench newton --bench analyses --bench spice -- --save-baseline head2 "$(cat slow.txt)"
           echo -e "\n### Rerun of the slow cases\n" >> "$GITHUB_STEP_SUMMARY"
-          python3 scripts/bench_compare.py base2 head2 --threshold 25 | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/bench_compare.py base2 head2 --threshold 25 --must-match | tee -a "$GITHUB_STEP_SUMMARY"
 
   version-bumped:
     # Fails if a PR to main leaves any crate version unchanged from main, or

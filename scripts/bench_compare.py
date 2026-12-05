@@ -47,6 +47,11 @@ def main() -> int:
     ap.add_argument("--threshold", type=float, default=25.0, help="percent")
     ap.add_argument("--dir", default="target/criterion")
     ap.add_argument("--filter-out", help="write a filter for the slow cases here")
+    ap.add_argument(
+        "--must-match",
+        action="store_true",
+        help="fail when no case is in both, as a rerun's filter that matched nothing",
+    )
     args = ap.parse_args()
 
     root = Path(args.dir)
@@ -54,7 +59,7 @@ def main() -> int:
     shared = sorted(base.keys() & head.keys())
     if not shared:
         print("no benchmark appears in both baselines; nothing to compare")
-        return 0
+        return 1 if args.must_match else 0
 
     regressed = []
     print(f"| case | {args.base} | {args.head} | change |")
