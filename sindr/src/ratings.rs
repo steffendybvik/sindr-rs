@@ -286,7 +286,7 @@ fn measure(
     sample: &Sample<'_>,
 ) -> Option<f64> {
     let value = match kind {
-        RatingKind::Tj => *sample.junction_temperatures.get(element.id())?,
+        RatingKind::Tj => crate::thermal::junction_of(sample.junction_temperatures, element.id())?,
         RatingKind::Power => port?.power.max(0.0),
         _ => element.device().rating(
             kind,
