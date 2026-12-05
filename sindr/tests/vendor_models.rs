@@ -137,6 +137,17 @@ fn the_pin_map_may_be_a_table_by_port_number() {
 }
 
 #[test]
+fn a_model_port_given_twice_is_refused() {
+    // `01` is port 1 again, which would leave a port out and shift the rest.
+    let table = r#"{ "1" = "OUT", "01" = "IN-", "3" = "IN+", "4" = "V+", "5" = "V-", "6" = "~" }"#;
+    let err = Library::new()
+        .load_str(&part(table))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("given twice"), "{err}");
+}
+
+#[test]
 fn a_missing_model_is_an_error_only_when_picked() {
     let mut lib = Library::new();
     lib.load_str(&part(PINS)).unwrap();

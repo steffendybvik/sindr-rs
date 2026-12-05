@@ -11217,6 +11217,7 @@ resistance = "{r}"        # read per instance when flattened
   it as one junction.
 - Parameter names are identifiers, not `pi` or `time`, and unique
   without regard to case. Defaults are finite and inside their range.
+  No number in a file is `nan` or `inf`.
 - Everything inside an instance is named under it (`X1.U1`), except
   the variant's `primary` element, which takes the instance's own id
   (`Q1` for the channel, `Q1.BD` for its body diode). If one variant

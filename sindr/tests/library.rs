@@ -304,6 +304,41 @@ fn a_misspelt_element_field_is_refused() {
         .is_ok());
 }
 
+/// A one-resistor part with `header` added to its `[part]` table.
+fn with_header(header: &str) -> String {
+    one_resistor("").replace(
+        "pins = [\"1\", \"2\"]\n",
+        &format!("pins = [\"1\", \"2\"]\n{header}\n"),
+    )
+}
+
+#[test]
+fn a_misspelt_rating_thermal_or_part_key_is_refused() {
+    for (text, key) in [
+        (with_header("ratings = { powr = 0.1 }"), "powr"),
+        (with_header("thermal = { rth_ja = 50, rthja = 1 }"), "rthja"),
+        (one_resistor("[parts.R]\nfootprnt = \"0603\"\n"), "footprnt"),
+    ] {
+        let err = Library::new().load_str(&text).unwrap_err().to_string();
+        assert!(err.contains(key), "{err}");
+    }
+    assert!(Library::new()
+        .load_str(&with_header("ratings = { power = 0.1 }"))
+        .is_ok());
+}
+
+#[test]
+fn a_number_that_isnt_finite_is_refused() {
+    for text in [
+        with_header("ratings = { power = nan }"),
+        with_header("thermal = { rth_ja = inf }"),
+        one_resistor("").replace("default = 1e3", "default = 1e3, max = -inf"),
+    ] {
+        let err = Library::new().load_str(&text).unwrap_err().to_string();
+        assert!(err.contains("finite"), "{err}");
+    }
+}
+
 #[test]
 fn a_binding_on_a_field_the_element_lacks_is_refused() {
     use sindr::design::{Binding, Block};
