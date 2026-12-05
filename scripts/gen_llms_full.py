@@ -143,12 +143,27 @@ def main():
         src = ROOT / crate / "src"
         # Private top-level modules (`mod x;` in lib.rs) aren't API, except
         # those holding public methods on public types (`csv`'s `to_csv`).
-        private = set(re.findall(r"^mod (\w+);", (src / "lib.rs").read_text(), re.M))
-        private -= PUBLIC_METHOD_MODULES
-        text = []
+        lib = (src / "lib.rs").read_text()
+        private = set(re.findall(r"^mod (\w+);", lib, re.M))
+        # A private module's children re-exported as `pub use x::{a, b};`
+        # (`analysis`) are API at the crate root. `#[doc(hidden)]` single
+        # re-exports (`engine::mna` behind `internals`) stay out.
+        reexported = {
+            parent: set(re.findall(r"\w+", names))
+            for parent, names in re.findall(r"^pub use (\w+)::\{([^}]*)\};", lib, re.M)
+            if parent in private
+        }
+        text, seen = [], set()
         for path in sorted(src.rglob("*.rs")):
-            if path.relative_to(src).parts[0].removesuffix(".rs") in private:
-                continue
+            mods = [p.removesuffix(".rs") for p in path.relative_to(src).parts]
+            if mods[0] in private and not (
+                len(mods) > 1
+                and (mods[1] in reexported.get(mods[0], ()) or mods[1] in PUBLIC_METHOD_MODULES)
+            ):
+                if mods[0] not in PUBLIC_METHOD_MODULES:
+                    continue
+            if len(mods) > 1 and mods[0] in reexported:
+                seen.add(mods[1])
             module_docs, items = api(path)
             if not module_docs and not items:
                 continue
@@ -158,6 +173,9 @@ def main():
                 text.append(demote("\n".join(module_docs), 2, hide_doctest_lines=True).strip() + "\n")
             if items:
                 text.append("```rust\n" + "\n\n".join("\n".join(it) for it in items) + "\n```\n")
+        missing = set().union(*reexported.values()) - seen
+        if missing:
+            sys.exit(f"{crate}: re-exported modules missing from the API: {sorted(missing)}")
         parts.append(section(f"Public API of `{crate}`", "\n".join(text)))
 
     examples = []

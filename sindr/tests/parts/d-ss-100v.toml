@@ -1,0 +1,28 @@
+# A made-up small-signal switching diode with two models.
+format = "1.0"
+
+[part]
+name = "D-SS-100V"
+description = "Small-signal switching diode, 100 V, 200 mA"
+pins = ["A", "K"]
+default_variant = "fitted"
+footprint = "Diode_SMD:D_SOD-123"
+ratings = { reverse_voltage = 100, forward_current = 0.2, power = 0.4 }
+thermal = { rth_ja = 312 }
+
+[variants.ideal]
+provenance = { source = "generic" }
+[[variants.ideal.body]]
+type = "diode"
+id = "D"
+nodes = ["A", "K"]
+model = { is = 1e-14, n = 1.0 }
+
+# DiodeModel::from_datasheet through VF 0.62 V at 1 mA and 0.72 V at 10 mA.
+[variants.fitted]
+provenance = { source = "fitted", verified = "golden", note = "DiodeModel::from_datasheet through VF 0.62 V at 1 mA and 0.72 V at 10 mA; matches ngspice 47 to 2e-7 V on 3.3 V through 220 ohm" }
+[[variants.fitted.body]]
+type = "diode"
+id = "D"
+nodes = ["A", "K"]
+model = { is = 6.309599640407818e-10, n = 1.6790869326441138 }

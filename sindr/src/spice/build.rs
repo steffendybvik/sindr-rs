@@ -1444,6 +1444,8 @@ fn assemble(
                 block: class_of[i].to_string(),
                 nodes: records[i].local_nodes.clone(),
                 variant: None,
+                params: Default::default(),
+                nets: Default::default(),
             })
             .collect()
     };

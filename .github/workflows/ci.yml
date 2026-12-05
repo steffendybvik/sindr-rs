@@ -177,7 +177,8 @@ jobs:
 
   bench:
     # Runs the transient and Newton benchmarks on the PR's base, then on the
-    # PR, on the same runner, and fails if any case is over 25% slower.
+    # PR, on the same runner, and fails if any case is over 25% slower on a
+    # quick run and again on a full rerun of just that case.
     # Same-runner comparison keeps the noise to a few percent.
     name: benchmarks
     if: github.event_name == 'pull_request'
@@ -205,7 +206,20 @@ jobs:
       - name: Compare
         run: |
           set -o pipefail
-          python3 scripts/bench_compare.py base head --threshold 25 | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/bench_compare.py base head --threshold 25 --filter-out slow.txt | tee -a "$GITHUB_STEP_SUMMARY" && exit 0
+          [ -f slow.txt ] || exit 1
+          # One quick run can catch the runner in a slow moment: time just the
+          # slow cases again, fully, on both sides, and fail only if still slow.
+          git checkout -q ${{ github.event.pull_request.base.sha }}
+          benches=""
+          for b in transient newton analyses spice; do
+            [ -f "sindr/benches/$b.rs" ] && benches="$benches --bench $b"
+          done
+          cargo bench -q -p sindr --features spice $benches -- --save-baseline base2 "$(cat slow.txt)"
+          git checkout -q ${{ github.event.pull_request.head.sha }}
+          cargo bench -q -p sindr --features spice --bench transient --bench newton --bench analyses --bench spice -- --save-baseline head2 "$(cat slow.txt)"
+          echo -e "\n### Rerun of the slow cases\n" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/bench_compare.py base2 head2 --threshold 25 --must-match | tee -a "$GITHUB_STEP_SUMMARY"
 
   version-bumped:
     # Fails if a PR to main leaves any crate version unchanged from main, or

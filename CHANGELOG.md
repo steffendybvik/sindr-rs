@@ -7,6 +7,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0]
+
+Parts and modules as data: a block is a part or a module, loaded from a
+TOML file, placed with parameters, and checked against its own pins and
+limits. Also a warm operating-point re-solve for live editors, functions
+and conditionals in `.param`, rating overloads with a start time and
+duration, JSON elements that need only their defining values, and a
+transient that gets past a Newton failure in fewer steps.
+
+### Breaking
+
+- `Instance` has two new fields, `params` and `nets`. A struct literal
+  needs them, or `..Default::default()` (it now derives `Default`).
+  `Instance::new` and the `with_` methods are unchanged.
+- `Block` and `Variant` have new fields (`params`, `bindings`, `part`,
+  `primary`, `derived`, `when`, `part_bindings`; `model_ref` on
+  `Variant`). A literal that lists every field needs
+  `..Default::default()`.
+- `VariantRef` is `#[non_exhaustive]` and has new fields: read it, don't
+  build it.
+
+### Added
+
+- **Part and module files** (the `library` feature, on by default):
+  `Library::load_str` and `load_dir` read `format = "1.0"` TOML files,
+  each a part or a module, and `Library::place` puts one in a circuit.
+  Unknown keys in the file's tables, `ratings`, `thermal` and `parts`
+  are an error, as is a number that is `nan` or `inf`.
+- **Block parameters:** `Block::params` with defaults, ranges and `fixed`;
+  numbers, yes-or-no flags (`BlockParam::flag`) and choices
+  (`BlockParam::choice`). `Block::derived` values work out from them,
+  `Block::when` puts an element or instance in only when an expression
+  isn't zero, and `Binding`s and `PartBinding`s set element and part
+  fields per instance (`value = "{r}"` gives `"10k"`).
+  `Instance::params` sets them, as numbers or expressions of the parent's.
+- **Pins:** `Part::pins` gives each pin its package numbers and electrical
+  type (`Pin`, `PinKind`). `Instance::nets` and `Instance::named` bind
+  nets by pin name.
+- **Naming:** `Block::primary` and `Variant::primary` name the element
+  that takes the instance's own id (`D1`, not `D1.D`) in every variant.
+  A one-element part gets it without saying so.
+- **Ratings on any part:** `Part::limits` (`Limit::voltage`, `current`,
+  `power`, with `with_min`) are checked by `check_ratings` on whatever the
+  part is made of. A current limit reads a 0 V sense source flattening
+  inserts. A part's `thermal` path heats one junction with the net power
+  entering its pins, and every element inside it runs at that
+  temperature in AC, noise, `.tf`, `.pz` and `.sens` too. A placed part
+  with nothing to check reports one `Unverified` check.
+- **Vendor models by reference:** a variant's `ModelRef` names a
+  `.subckt` file, its subcircuit and a pin map; the file is found through
+  `Library::with_models` or `with_model_resolver` and never stored in
+  the repo. `Provenance` records where each variant came from.
+- `OpSession` re-solves the operating point after a value change, 2–4×
+  faster than a cold solve when the wiring is unchanged.
+- `.param` takes function calls, comparisons, `&&` `||` `!` and `?:`, as
+  ngspice; `int` and `nint` work in B sources too.
+- `RatingCheck::first_exceeded` and `exceeded_for` say when a transient
+  first broke a rating and for how long.
+- Every element's non-defining JSON fields default to a typical part;
+  `Mosfet::new` and `Mosfet::default_params`.
+
+### Changed
+
+- A transient whose Newton solve fails cuts its step by 8 (not 2) and
+  holds the next step, so runs with Newton rejections (flashers, Schmitt
+  and ring-oscillator gates) take different steps. Runs with none take
+  exactly the steps they did; the ngspice accuracy table is unchanged.
+- A diode's RS thermal noise uses the diode's own temperature, not 27 °C.
+- A PMOS read from JSON without `params` gets PMOS parameters; it used to
+  get NMOS ones and conduct with its gate at its source.
+- `.param` nesting tops out at about 85 parentheses (was 128).
+- A `.param` function whose value is too large says it overflows, not
+  that it has no real value.
+
 ## [0.3.2]
 
 Correctness fixes from a math and physics pass checked against ngspice:
@@ -1497,7 +1571,8 @@ staged as `0.1.0-alpha.8`.
   semiconductor models (diode, BJT, MOSFET, JFET, IGBT, varactor, zener,
   Schottky, LED, photodiode, photoresistor, thermistor).
 
-[Unreleased]: https://github.com/steffendybvik/sindr-rs/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/steffendybvik/sindr-rs/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/steffendybvik/sindr-rs/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/steffendybvik/sindr-rs/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/steffendybvik/sindr-rs/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/steffendybvik/sindr-rs/compare/v0.2.0...v0.3.0

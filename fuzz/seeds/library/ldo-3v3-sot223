@@ -1,0 +1,26 @@
+# A made-up fixed 3.3 V regulator in SOT-223: its tab is a second VOUT pin.
+format = "1.0"
+
+[part]
+name = "LDO-3V3-SOT223"
+description = "Fixed 3.3 V LDO, 1 A, SOT-223"
+pins = [
+  { name = "GND", numbers = ["1"], type = "power_in" },
+  { name = "VOUT", numbers = ["2", "4"], type = "power_out" },
+  { name = "VIN", numbers = ["3"], type = "power_in" },
+]
+footprint = "Package_TO_SOT_SMD:SOT-223-3_TabPin2"
+ratings = { tj_max = 398.15 }
+thermal = { rth_ja = 90 }
+limits = [
+  { kind = "voltage", pins = ["VIN", "GND"], max = 15 },
+  { kind = "current", pin = "VOUT", max = 1.0 },
+  { kind = "power", max = 1.2 },
+]
+
+[[body]]
+type = "voltage_regulator"
+id = "U"
+nodes = ["VIN", "VOUT", "GND"]
+voltage = 3.3
+model = { dropout = 1.1, quiescent_current = 5e-3, current_limit = 1.1 }

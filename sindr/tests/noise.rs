@@ -338,6 +338,34 @@ fn junction_shot_noise_is_2qi() {
     }
 }
 
+/// RS's thermal noise is at the diode's own temperature, as in ngspice.
+/// Driven by 1 mA, RS's share and the shot noise's reach the output through
+/// the same divider, so they stand in the ratio of their PSDs at the
+/// junction, `4kT·RS·g_j² : 2q·I` with `g_j = I/(kT/q)`: at 400 K the RS
+/// term carries 400 K, not 300.15 K.
+#[test]
+fn diode_rs_noise_is_at_the_diode_temperature() {
+    let rs = 10.0;
+    for t in [T_NOM, 400.0] {
+        let diode = CircuitElement::Diode(Diode {
+            id: "D1".into(),
+            nodes: ["a".into(), "0".into()],
+            temperature: t,
+            model: Some(DiodeModel {
+                rs,
+                ..DiodeModel::default()
+            }),
+        });
+        let circuit = Circuit::new("0", vec![isrc("a", 1e-3), diode]);
+        let noise = solve_noise(&circuit, &config("a", "I1", (10.0, 1e3), 3)).unwrap();
+        let g_j = 1e-3 / (K * t / Q);
+        let want = 4.0 * K * t * rs * g_j * g_j / (2.0 * Q * 1e-3);
+        let got =
+            share(&noise, 0, "D1", NoiseKind::Thermal) / share(&noise, 0, "D1", NoiseKind::Shot);
+        assert!(close(got, want, 1e-5), "{t} K: {got} vs {want}");
+    }
+}
+
 /// A common-emitter stage whose card has flicker noise: it sits on the
 /// base current, between the same nodes as the base shot noise, so the two
 /// shares stand in the ratio of their PSDs, `KF·Ib^AF/f : 2q·Ib`.

@@ -348,6 +348,32 @@ fn ac_linearises_at_the_heated_bias_point() {
 }
 
 #[test]
+fn ac_heats_an_element_inside_a_heated_part() {
+    // Q1 as `X1.Q1`, heated by its part `X1`: AC sees the same junction.
+    let mut c = heated_ce_stage();
+    let thermal = c.parts.remove("Q1").unwrap();
+    c.parts.insert("X1".into(), thermal);
+    c.components[3] = npn("X1.Q1", "b", "c", "0");
+    let (.., expected) = heated_bias();
+    let gain = ac_gain(&c);
+    assert!(
+        (gain - expected).abs() < 1e-3 * expected.abs(),
+        "AC gain {gain} vs {expected}"
+    );
+
+    // Its own Tj limit reads the part's junction too.
+    let mut q1 = Part::default();
+    q1.ratings.tj_max = Some(AMBIENT + 1.0);
+    c.parts.insert("X1.Q1".into(), q1);
+    let report = check_ratings(&c, &solve_circuit(&c).unwrap()).unwrap();
+    let tj = report
+        .for_part("X1.Q1")
+        .find(|c| c.rating == RatingKind::Tj)
+        .unwrap();
+    assert_eq!(tj.status, RatingStatus::Exceeded, "{tj:?}");
+}
+
+#[test]
 fn tf_linearises_at_the_heated_bias_point() {
     let (tj, ic, expected) = heated_bias();
     let config = TfConfig::new(TfOutput::voltage("c"), "VIN");
