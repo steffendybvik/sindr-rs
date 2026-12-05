@@ -2070,7 +2070,8 @@ pub(crate) fn si_text(x: f64) -> String {
     }
     let (scale, prefix) = PREFIXES
         .iter()
-        .find(|(scale, _)| x.abs() >= *scale)
+        // On the value as printed, so 999999.99 is `1M`, not `1000k`.
+        .find(|(scale, _)| (x.abs() / scale * 1e4).round() >= 1e4)
         .copied()
         .unwrap_or((1e-12, "p"));
     let digits = format!("{:.4}", x / scale);
@@ -2155,6 +2156,14 @@ fn check_unique(
 mod tests {
     use super::*;
     use crate::element::{Cccs, Resistor, Vcvs};
+
+    #[test]
+    fn si_text_picks_its_prefix_after_rounding() {
+        assert_eq!(si_text(999_999.99), "1M");
+        assert_eq!(si_text(4700.0), "4.7k");
+        assert_eq!(si_text(999.0), "999");
+        assert_eq!(si_text(0.000_999_999_99), "1m");
+    }
 
     fn r(id: &str, a: &str, b: &str) -> CircuitElement {
         CircuitElement::Resistor(Resistor {
