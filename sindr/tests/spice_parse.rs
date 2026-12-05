@@ -214,10 +214,10 @@ fn params_refuse_functions_without_a_real_value() {
         let deck = format!("* p\n.param a={{{expr}}}\nV1 n 0 {{a}}\n.end\n");
         assert!(parse_str(&deck).is_err(), "{expr} parsed");
     }
-    // Too large is said as such, not as "no real value".
+    // Infinite is said as such, not as "no real value".
     let deck = "* p\n.param a={exp(800)}\nV1 n 0 {a}\n.end\n";
     let e = format!("{:?}", parse_str(deck).unwrap_err());
-    assert!(e.contains("overflows"), "{e}");
+    assert!(e.contains("is infinite"), "{e}");
 }
 
 /// A `.param` inside a `.subckt` is local to each instance, and sees the
