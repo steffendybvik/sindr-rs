@@ -97,6 +97,8 @@ pub(crate) enum EvalError {
     /// A function with no real value at its arguments (`sqrt(-1)`), which
     /// ngspice refuses too.
     NotReal(&'static str),
+    /// A function whose value is too large for a number (`exp(800)`).
+    Overflow(&'static str),
 }
 
 /// Lift an [`EvalError`] to a [`SpiceParseError`], preserving the variant so
@@ -121,6 +123,11 @@ pub(crate) fn eval_error_to_parse_error(e: EvalError, src_name: &str) -> SpicePa
         },
         EvalError::Circular(cycle) => SpiceParseError::CircularParam {
             cycle,
+            src,
+            bad_span,
+        },
+        EvalError::Overflow(func) => SpiceParseError::Syntax {
+            message: format!("`{func}` overflows at its arguments in a parameter expression"),
             src,
             bad_span,
         },
@@ -155,8 +162,10 @@ pub(crate) fn eval(expr: &ParamExpr, scope: &ParamScope) -> Result<f64, EvalErro
             };
             if v.is_finite() || x.iter().any(|a| !a.is_finite()) {
                 Ok(v)
-            } else {
+            } else if v.is_nan() {
                 Err(EvalError::NotReal(func.name()))
+            } else {
+                Err(EvalError::Overflow(func.name()))
             }
         }
         ParamExpr::Logic(l, op, r) => {

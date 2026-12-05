@@ -397,11 +397,11 @@ impl VariantRef<'_> {
 }
 
 /// One placement of a [`Block`]: what an `X` line is in SPICE. Build one
-/// with [`Instance::new`] and the `with_` methods.
+/// with [`Instance::new`] and the `with_` methods, or as a literal ending
+/// in `..Default::default()`.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Instance {
     /// Instance id, unique in its scope (`"X1"`). Prefixes everything inside
     /// it when flattened.
@@ -1540,6 +1540,9 @@ impl<'a> Expander<'a> {
             None => None,
         };
         if let Some(part) = &bound_part {
+            // The user's own entry for the instance wins, as it does in
+            // `parts`, so its limits are the ones checked and sensed.
+            let part = self.design.parts.get(&path).unwrap_or(part);
             let outside: HashMap<String, String> = ports
                 .iter()
                 .map(|(p, n)| ((*p).to_string(), n.clone()))
@@ -1575,9 +1578,6 @@ impl<'a> Expander<'a> {
                     sense.insert(pin.to_string(), id);
                 }
             }
-            // The user's own entry for the instance wins, as it does in
-            // `parts`.
-            let part = self.design.parts.get(&path).unwrap_or(part);
             self.placed.push(Placed {
                 path: path.clone(),
                 part: part.clone(),

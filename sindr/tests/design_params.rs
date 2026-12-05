@@ -357,3 +357,77 @@ fn a_heated_part_of_two_elements_checks_its_junction() {
         .unwrap_or_else(|| panic!("{:#?}", r.checks));
     assert_eq!(tj.status, sindr::RatingStatus::Within);
 }
+
+/// `X1`, a 1 kΩ block across a 10 V supply, with the user's own part data
+/// for it in `parts`.
+fn overridden(part: Part) -> Circuit {
+    let mut c = placed(params(&[]), &[], |b| b.part = Some(Part::default()));
+    c.components = vec![CircuitElement::VoltageSource(VoltageSource::dc(
+        "V1",
+        ["out", "0"],
+        10.0,
+    ))];
+    c.parts.insert("X1".into(), part);
+    c
+}
+
+#[test]
+fn the_users_own_part_has_its_limits_checked() {
+    let bad = Part {
+        limits: vec![Limit::voltage("A", "NOPE", 6.0)],
+        ..Part::default()
+    };
+    let e = overridden(bad).flatten().unwrap_err();
+    assert!(matches!(e, DesignError::BadLimit { .. }), "{e}");
+}
+
+#[test]
+fn the_users_own_current_limit_is_measured() {
+    let c = overridden(Part {
+        limits: vec![Limit::current("A", 1e-3)],
+        ..Part::default()
+    });
+    let op = solve_op(&c).unwrap();
+    let r = check_ratings(&c, &op).unwrap();
+    let i = r
+        .checks
+        .iter()
+        .find(|k| k.part == "X1" && k.rating == sindr::RatingKind::Current)
+        .unwrap_or_else(|| panic!("{:#?}", r.checks));
+    assert_eq!(i.status, sindr::RatingStatus::Exceeded, "{i:?}");
+    assert!((i.worst.unwrap() - 10e-3).abs() < 1e-9, "{i:?}");
+}
+
+#[test]
+fn power_a_part_passes_on_doesnt_heat_it() {
+    // Inside: a 5 V source driving 1 kΩ. The source delivers what the
+    // resistor dissipates, so nothing enters the pins and nothing heats.
+    let mut c = Circuit::new("0", vec![resistor("RL", "a", "0")]);
+    c.blocks.insert(
+        "SELF".into(),
+        Block {
+            ports: vec!["A".into()],
+            components: vec![
+                VoltageSource::dc("V", ["A", "0"], 5.0).into(),
+                resistor("R", "A", "0"),
+            ],
+            part: Some(Part {
+                thermal: Some(Thermal {
+                    rth_ja: Some(50.0),
+                    ..Thermal::default()
+                }),
+                ..Part::default()
+            }),
+            ..Block::default()
+        },
+    );
+    c.instances.push(Instance::new("U1", "SELF", ["a"]));
+    c.components[0] = CircuitElement::Resistor(Resistor {
+        id: "RL".into(),
+        nodes: ["a".into(), "0".into()],
+        resistance: 1e12,
+    });
+    let op = solve_op(&c).unwrap();
+    let rise = op.junction_temperatures["U1"] - 300.15;
+    assert!(rise.abs() < 1e-6, "{rise} K");
+}

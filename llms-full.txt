@@ -6382,7 +6382,8 @@ impl VariantRef<'_> {
 }
 
 /// One placement of a [`Block`]: what an `X` line is in SPICE. Build one
-/// with [`Instance::new`] and the `with_` methods.
+/// with [`Instance::new`] and the `with_` methods, or as a literal ending
+/// in `..Default::default()`.
 pub struct Instance {
     /// Instance id, unique in its scope (`"X1"`). Prefixes everything inside
     /// it when flattened.
