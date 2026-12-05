@@ -1391,14 +1391,17 @@ impl Circuit {
             placed: Vec::new(),
         };
         // Counted before anything is built, so a design that would blow
-        // up costs nothing to refuse.
-        let mut sizes = HashMap::new();
-        let mut total = self.components.len();
-        for instance in &self.instances {
-            total = total.saturating_add(self.size(instance, &mut Vec::new(), &mut sizes));
-        }
-        if total > MAX_ELEMENTS {
-            return Err(DesignError::TooLarge);
+        // up costs nothing to refuse. Only when a cheap bound says it might.
+        if self.size_bound() > MAX_ELEMENTS {
+            let mut sizes = HashMap::new();
+            let mut stack = Vec::new();
+            let mut total = self.components.len();
+            for instance in &self.instances {
+                total = total.saturating_add(self.size(instance, &mut stack, &mut sizes));
+            }
+            if total > MAX_ELEMENTS {
+                return Err(DesignError::TooLarge);
+            }
         }
         let top = Scope::default();
         for instance in &self.instances {
@@ -1410,6 +1413,34 @@ impl Circuit {
 }
 
 impl Circuit {
+    /// At least the sum of [`size`](Self::size) over the design, without
+    /// looking a block up: each scope holds at most `c` elements and `i`
+    /// instances, nested no deeper than [`MAX_DEPTH`] or the number of
+    /// blocks (a block twice on one path is recursion).
+    fn size_bound(&self) -> usize {
+        let (mut c, mut i) = (0, 0);
+        for block in self.blocks.values() {
+            let bodies = std::iter::once((&block.components, &block.instances)).chain(
+                block
+                    .variants
+                    .values()
+                    .map(|v| (&v.components, &v.instances)),
+            );
+            for (components, instances) in bodies {
+                c = c.max(components.len());
+                i = i.max(instances.len());
+            }
+        }
+        // One top-level instance: c·(1 + i + i² + …), one term a level.
+        let (mut per, mut level) = (0usize, c);
+        for _ in 0..MAX_DEPTH.min(self.blocks.len()) {
+            per = per.saturating_add(level);
+            level = level.saturating_mul(i);
+        }
+        per.saturating_mul(self.instances.len())
+            .saturating_add(self.components.len())
+    }
+
     /// How many elements `instance` flattens to, saturating; 0 for what
     /// [`Expander::expand`] reports as an error (an unknown block or
     /// variant, recursion, too deep).
@@ -1872,6 +1903,10 @@ fn instance_params(
     parent: &Scope,
 ) -> Result<Scope, DesignError> {
     let mut scope = Scope::default();
+    // Most blocks take no parameters: skip the work below.
+    if block.params.is_empty() && block.derived.is_empty() && instance.params.is_empty() {
+        return Ok(scope);
+    }
     for (name, p) in &block.params {
         scope.set(name, &p.default);
     }
@@ -2009,17 +2044,15 @@ where
         let Value::Object(table) = slot else {
             return Err(format!("isn't a field: `{}` is inside a value", path[0]));
         };
-        match path {
-            [last] => {
-                if matches!(*last, "id" | "type" | "nodes") {
-                    return Err("can't be set from a parameter".into());
-                }
-                table.insert((*last).to_string(), value);
-                Ok(())
-            }
-            [first, rest @ ..] => put(table.entry(*first).or_insert(Value::Null), rest, value),
-            [] => Err("names no field".into()),
+        let (&first, rest) = path.split_first().ok_or("names no field")?;
+        if !rest.is_empty() {
+            return put(table.entry(first).or_insert(Value::Null), rest, value);
         }
+        if matches!(first, "id" | "type" | "nodes") {
+            return Err("can't be set from a parameter".into());
+        }
+        table.insert(first.to_string(), value);
+        Ok(())
     }
     let value = match value {
         Resolved::Number(x) => Value::from(x),
@@ -2088,6 +2121,17 @@ fn join(path: &str, name: &str) -> String {
 /// Every variant has the block's ports, and no variant reuses the name of
 /// the block's own body.
 fn check_variants(name: &str, block: &Block) -> Result<(), DesignError> {
+    // Just the block's own body: only its primary to check.
+    if block.variants.is_empty() {
+        return match block.primary.as_deref() {
+            Some(p) if !block.components.iter().any(|c| c.id() == p) => Err(DesignError::Primary {
+                block: name.to_string(),
+                variant: block.base_variant_name().to_string(),
+                reason: format!("names `{p}`, which isn't an element of it"),
+            }),
+            _ => Ok(()),
+        };
+    }
     let bodies = std::iter::once(block.base_variant_name())
         .chain(block.variants.keys().map(String::as_str))
         .filter_map(|v| block.variant(v).map(|b| (v, b)))
@@ -2134,13 +2178,20 @@ fn check_unique(
     instances: &[Instance],
     scope: impl Fn() -> String,
 ) -> Result<(), DesignError> {
-    let mut seen = HashSet::new();
     let ids = components
         .iter()
         .map(CircuitElement::id)
         .chain(instances.iter().map(|i| i.id.as_str()));
-    for id in ids {
-        if !seen.insert(id) {
+    // A scope that small is cheaper to scan than to hash.
+    let small = components.len() + instances.len() <= 16;
+    let mut seen = HashSet::new();
+    for (i, id) in ids.clone().enumerate() {
+        let repeat = if small {
+            ids.clone().take(i).any(|earlier| earlier == id)
+        } else {
+            !seen.insert(id)
+        };
+        if repeat {
             return Err(DesignError::DuplicateId {
                 id: id.to_string(),
                 scope: scope(),
@@ -2374,10 +2425,112 @@ mod tests {
         assert_eq!(flat.components.len(), 7);
     }
 
+    /// Block `w`: ten resistors and ten copies of `child`, with seven empty
+    /// blocks beside it, so the size bound passes `MAX_ELEMENTS` and the
+    /// exact count runs.
+    fn wide(child: Instance) -> Circuit {
+        let mut c = Circuit::new("0", vec![]);
+        c.blocks.insert(
+            "w".into(),
+            Block {
+                ports: vec!["a".into()],
+                components: (0..10).map(|k| r(&format!("R{k}"), "a", "0")).collect(),
+                instances: (0..10)
+                    .map(|k| Instance {
+                        id: format!("X{k}"),
+                        ..child.clone()
+                    })
+                    .collect(),
+                ..Block::default()
+            },
+        );
+        for k in 0..7 {
+            c.blocks.insert(format!("f{k}"), Block::default());
+        }
+        c.instances.push(Instance::new("X1", "w", ["n"]));
+        c
+    }
+
+    #[test]
+    fn the_exact_count_skips_what_expansion_refuses() {
+        let mut unknown_variant = Instance::new("X", "f0", Vec::<String>::new());
+        unknown_variant.variant = Some("nope".into());
+        for child in [
+            Instance::new("X", "nosuch", ["a"]),
+            Instance::new("X", "w", ["a"]),
+            unknown_variant,
+        ] {
+            let c = wide(child);
+            assert!(c.size_bound() > MAX_ELEMENTS);
+            let e = c.flatten().unwrap_err();
+            assert!(!matches!(e, DesignError::TooLarge), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_design_too_large_is_refused_before_it_is_built() {
+        // b0 holds ten b1, each ten b2, … eight levels of ten resistors.
+        let mut c = Circuit::new("0", vec![]);
+        for k in 0..8 {
+            c.blocks.insert(
+                format!("b{k}"),
+                Block {
+                    ports: vec!["a".into()],
+                    components: (0..10).map(|j| r(&format!("R{j}"), "a", "0")).collect(),
+                    instances: if k < 7 {
+                        (0..10)
+                            .map(|j| Instance::new(format!("X{j}"), format!("b{}", k + 1), ["a"]))
+                            .collect()
+                    } else {
+                        vec![]
+                    },
+                    ..Block::default()
+                },
+            );
+        }
+        c.instances.push(Instance::new("X1", "b0", ["n"]));
+        assert!(matches!(c.flatten(), Err(DesignError::TooLarge)));
+    }
+
+    #[test]
+    fn a_case_and_heatsink_path_adds_up() {
+        let t = Thermal {
+            rth_jc: Some(2.0),
+            rth_ca: Some(30.0),
+            ..Thermal::default()
+        };
+        assert_eq!(t.resistance(), Some(32.0));
+    }
+
+    #[test]
+    fn a_primary_that_isnt_in_a_plain_block_is_refused() {
+        let mut c = nested();
+        c.blocks.get_mut("inner").unwrap().primary = Some("NOPE".into());
+        let e = c.flatten().unwrap_err();
+        assert!(matches!(e, DesignError::Primary { .. }), "{e}");
+    }
+
+    #[test]
+    fn the_size_bound_is_never_below_the_count() {
+        let mut c = nested();
+        c.instances
+            .push(Instance::new("X3", "stage", ["in", "out2"]));
+        let flat = c.flatten().unwrap();
+        assert!(c.size_bound() >= flat.components.len());
+    }
+
     #[test]
     fn duplicate_ids_in_one_scope_are_an_error() {
         let mut c = nested();
         c.instances.push(Instance::new("R9", "inner", ["a", "b"]));
+        assert!(matches!(
+            c.flatten(),
+            Err(DesignError::DuplicateId { id, .. }) if id == "R9"
+        ));
+        // Past 16 ids the check hashes instead of scanning: same answer.
+        for k in 0..20 {
+            c.components.push(r(&format!("RX{k}"), "a", "b"));
+        }
         assert!(matches!(
             c.flatten(),
             Err(DesignError::DuplicateId { id, .. }) if id == "R9"
