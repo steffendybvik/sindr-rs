@@ -1572,9 +1572,7 @@ impl<'a> Expander<'a> {
                             waveform: None,
                         },
                     ));
-                    if let Some(net) = ports.get_mut(pin) {
-                        *net = inside;
-                    }
+                    *ports.get_mut(pin).expect("`problem` checked it's a port") = inside;
                     sense.insert(pin.to_string(), id);
                 }
             }
@@ -2156,6 +2154,26 @@ fn check_unique(
 mod tests {
     use super::*;
     use crate::element::{Cccs, Resistor, Vcvs};
+
+    #[test]
+    fn nan_bounds_and_infinite_defaults_are_refused() {
+        let ports = ["A".to_string(), "B".to_string()];
+        let limit = Limit::voltage("A", "B", f64::NAN);
+        assert_eq!(limit.problem(&ports).as_deref(), Some("has a NaN bound"));
+        for param in [
+            BlockParam::new(f64::INFINITY),
+            BlockParam::new(1.0).with_range(f64::NAN, 2.0),
+        ] {
+            let block = Block {
+                params: [("r".to_string(), param)].into(),
+                ..Block::default()
+            };
+            assert!(matches!(
+                check_params("B", &block),
+                Err(DesignError::BadParam { .. })
+            ));
+        }
+    }
 
     #[test]
     fn si_text_picks_its_prefix_after_rounding() {
