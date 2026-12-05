@@ -2427,6 +2427,91 @@ mod tests {
         assert_eq!(flat.components.len(), 7);
     }
 
+    /// Block `w`: ten resistors and ten copies of `child`, with seven empty
+    /// blocks beside it, so the size bound passes `MAX_ELEMENTS` and the
+    /// exact count runs.
+    fn wide(child: Instance) -> Circuit {
+        let mut c = Circuit::new("0", vec![]);
+        c.blocks.insert(
+            "w".into(),
+            Block {
+                ports: vec!["a".into()],
+                components: (0..10).map(|k| r(&format!("R{k}"), "a", "0")).collect(),
+                instances: (0..10)
+                    .map(|k| Instance {
+                        id: format!("X{k}"),
+                        ..child.clone()
+                    })
+                    .collect(),
+                ..Block::default()
+            },
+        );
+        for k in 0..7 {
+            c.blocks.insert(format!("f{k}"), Block::default());
+        }
+        c.instances.push(Instance::new("X1", "w", ["n"]));
+        c
+    }
+
+    #[test]
+    fn the_exact_count_skips_what_expansion_refuses() {
+        let mut unknown_variant = Instance::new("X", "f0", Vec::<String>::new());
+        unknown_variant.variant = Some("nope".into());
+        for child in [
+            Instance::new("X", "nosuch", ["a"]),
+            Instance::new("X", "w", ["a"]),
+            unknown_variant,
+        ] {
+            let c = wide(child);
+            assert!(c.size_bound() > MAX_ELEMENTS);
+            let e = c.flatten().unwrap_err();
+            assert!(!matches!(e, DesignError::TooLarge), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_design_too_large_is_refused_before_it_is_built() {
+        // b0 holds ten b1, each ten b2, … eight levels of ten resistors.
+        let mut c = Circuit::new("0", vec![]);
+        for k in 0..8 {
+            c.blocks.insert(
+                format!("b{k}"),
+                Block {
+                    ports: vec!["a".into()],
+                    components: (0..10).map(|j| r(&format!("R{j}"), "a", "0")).collect(),
+                    instances: if k < 7 {
+                        (0..10)
+                            .map(|j| Instance::new(format!("X{j}"), format!("b{}", k + 1), ["a"]))
+                            .collect()
+                    } else {
+                        vec![]
+                    },
+                    ..Block::default()
+                },
+            );
+        }
+        c.instances.push(Instance::new("X1", "b0", ["n"]));
+        assert!(matches!(c.flatten(), Err(DesignError::TooLarge)));
+    }
+
+    #[test]
+    fn a_case_and_heatsink_path_adds_up() {
+        let t = Thermal {
+            rth_jc: Some(2.0),
+            rth_ca: Some(30.0),
+            ..Thermal::default()
+        };
+        assert_eq!(t.resistance(), Some(32.0));
+    }
+
+    #[test]
+    fn a_primary_that_isnt_in_a_plain_block_is_refused() {
+        let mut c = nested();
+        c.blocks.get_mut("inner").unwrap().primary = Some("NOPE".into());
+        let e = c.flatten().unwrap_err();
+        assert!(matches!(e, DesignError::Primary { .. }), "{e}");
+    }
+
     #[test]
     fn the_size_bound_is_never_below_the_count() {
         let mut c = nested();
