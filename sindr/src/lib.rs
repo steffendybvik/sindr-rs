@@ -76,6 +76,7 @@
 //! |---|---|---|
 //! | Operating point (linear or nonlinear DC) | [`solve_op`], [`solve_circuit`] | Newton–Raphson for nonlinear devices. [`solve_op`] is SPICE's `.op` (C open, L shorted, sources at t = 0); [`solve_circuit`] runs a transient when the circuit has C, L or waveforms |
 //! | Transient | [`solve_transient`] | Gear-2 (default), trapezoidal or backward Euler ([`IntegrationMethod`]), steps up to the [`TransientConfig`]'s `tstep`, shortened by truncation-error control and landing on waveform breakpoints. [`solve_circuit`] also takes this path when the circuit has C, L or waveform sources, choosing 5 τ and τ/50 itself. [`solve_transient_with_progress`] calls a hook after each step, which can stop the run with [`Flow::Stop`] |
+//! | Operating-point session | [`OpSession`] | [`solve_op`] re-solved as a circuit's values change, for a live editor: the same wiring keeps its node map and starts Newton–Raphson from the last answer (2–4× faster on a 100-part board); a changed wiring is solved cold |
 //! | Transient session | [`TransientSession`] | A transient held open between calls, its stepping modelled on FMI 3.0 co-simulation (not an FMI implementation): `advance_to` a time, `set_source` and `set_param` there, and `run_until` an [`Event`] (a node crossing a level). For a circuit paired with firmware, a user or a changing environment |
 //! | AC small-signal | [`ac_analysis::solve_ac`] | Needs an [`ac_analysis::AcConfig`]. [`solve_circuit`] **never** runs AC |
 //! | Transfer function (`.tf`) | [`solve_tf`] | DC small-signal gain, input and output resistance at the operating point. Input: a voltage or current source; output: a node voltage or a voltage source's current ([`TfOutput`]) |
@@ -320,57 +321,47 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod examples;
+#[cfg(feature = "library")]
+#[cfg_attr(docsrs, doc(cfg(feature = "library")))]
+pub mod library;
 #[cfg(feature = "examples")]
 #[cfg_attr(docsrs, doc(cfg(feature = "examples")))]
 pub use examples::{get_examples, ExampleCircuit};
 
-pub mod ac_analysis;
-mod battery_state;
-pub mod circuit;
-mod composite;
-mod csv;
-pub mod datasheet;
-pub mod dc_sweep;
-pub mod design;
-mod device_params;
-pub mod element;
-pub mod error;
-pub mod fourier;
-pub mod handle;
-pub mod import;
-mod integration;
-pub mod loop_gain;
-pub mod measure;
+mod analysis;
+mod engine;
+
+pub use analysis::{
+    ac_analysis, dc_sweep, fourier, loop_gain, measure, noise, op_session, pole_zero, sensitivity,
+    session, solver, temp_sweep, transfer_function, variation,
+};
 // The matrix type is public only for sindr's own `mna_solve` bench, behind
 // the unstable `internals` feature.
-pub mod expression;
 #[cfg(feature = "internals")]
 #[doc(hidden)]
-pub mod mna;
+pub use engine::mna;
 #[cfg(not(feature = "internals"))]
-mod mna;
-mod newton_raphson;
-mod node_map;
-pub mod noise;
-mod op_amp;
-pub mod pole_zero;
+use engine::mna;
+use engine::{
+    battery_state, device_params, integration, newton_raphson, node_map, op_amp, stamp, thermal,
+    transient,
+};
+
+pub mod circuit;
+mod composite;
+pub mod datasheet;
+pub mod design;
+pub mod element;
+pub mod error;
+pub mod expression;
+pub mod handle;
+pub mod import;
 pub mod ratings;
 pub mod results;
-pub mod sensitivity;
-pub mod session;
-pub mod solver;
 #[cfg(feature = "spice")]
 #[cfg_attr(docsrs, doc(cfg(feature = "spice")))]
 pub mod spice;
-mod stamp;
-#[cfg(test)]
-mod stamp_jacobian_tests;
-pub mod temp_sweep;
-mod thermal;
-pub mod transfer_function;
-mod transient;
 pub mod validation;
-pub mod variation;
 pub mod waveform;
 
 pub use ac_analysis::{solve_ac, AcConfig, AcPoint, AcResult, FrequencySpacing};
@@ -379,13 +370,18 @@ pub use circuit::{
     FerriteBeadParams, OpAmpModel, SpdtPosition,
 };
 pub use dc_sweep::{dc_sweep, dc_sweep_nested, DcSweepAxis, DcSweepResult, NestedDcSweepResult};
-pub use design::{Block, DesignError, Instance, Part, Ratings, Thermal, Variant, VariantRef};
+pub use design::{
+    Binding, Block, BlockParam, DesignError, Instance, Limit, LimitKind, ModelRef, ModelSource,
+    ParamValue, Part, Pin, PinKind, Provenance, Ratings, Thermal, Variant, VariantRef,
+    Verification,
+};
 pub use error::{ConfigKind, SimError, SolvePoint};
 pub use fourier::{Fft, Fourier, FourierResult, Harmonic, Spectrum, SpectrumBin, Window};
 pub use handle::{CircuitBuilder, ComponentId, NodeId};
 pub use loop_gain::{solve_loop_gain, LoopGainConfig, LoopGainPoint, LoopGainResult};
 pub use measure::{check_specs, Measure, Measurement, Spec, SpecReport};
 pub use noise::{solve_noise, NoiseConfig, NoiseResult};
+pub use op_session::OpSession;
 pub use pole_zero::{solve_pz, PzConfig, PzFind, PzResult, PzTransfer};
 pub use ratings::{check_ratings, RatingCheck, RatingKind, RatingStatus, RatingsReport};
 pub use results::{

@@ -32,9 +32,9 @@ use winnow::token::{one_of, take_while};
 use winnow::{ModalResult, Parser};
 
 use crate::spice::ast::{
-    AcSweepKind, BinOp, NodeValueKind, ParamExpr, PolyControls, RawAcSpec, RawAnalysis, RawCard,
-    RawCrossing, RawElement, RawElementBody, RawMeasure, RawMeasureKind, RawModel, RawSubckt,
-    RawWaveform, SourceKind, Span,
+    AcSweepKind, BinOp, LogicOp, NodeValueKind, ParamExpr, PolyControls, RawAcSpec, RawAnalysis,
+    RawCard, RawCrossing, RawElement, RawElementBody, RawMeasure, RawMeasureKind, RawModel,
+    RawSubckt, RawWaveform, SourceKind, Span,
 };
 use crate::spice::error::SpiceParseError;
 use crate::spice::preprocess::{LogicalLine, Preprocessed};
@@ -160,7 +160,7 @@ fn param_assign(input: &mut Input<'_>) -> ModalResult<(String, ParamExpr)> {
 fn param_card_assign(input: &mut Input<'_>) -> ModalResult<(String, ParamExpr)> {
     let (name, _) = ident(input)?;
     (ws, '=', ws).parse_next(input)?;
-    let expr = alt((brace_expr.map(|(e, _)| e), expr_add)).parse_next(input)?;
+    let expr = alt((brace_expr.map(|(e, _)| e), expr_cond)).parse_next(input)?;
     Ok((name, expr))
 }
 
@@ -228,9 +228,11 @@ fn expr_atom(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
     ws(input)?;
     alt((
         // `(expr)`
-        delimited(('(', ws), expr_add.map(|e| e), (ws, ')')),
+        delimited(('(', ws), expr_cond, (ws, ')')),
         // numeric literal
         number_expr.map(|(e, _)| e),
+        // `sqrt(x)`, `pow(a, b)`, …
+        expr_call,
         // identifier reference
         ident.map(|(name, _)| ParamExpr::Ref(name)),
     ))
@@ -252,11 +254,41 @@ fn expr_unary(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
 fn expr_signed_atom(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
     ws(input)?;
     if opt('-').parse_next(input)?.is_some() {
-        // Only a minus nests, so only it counts towards the depth cap.
+        // Only a minus or `!` nests, so only they count towards the depth cap.
         let _depth = DepthGuard::enter(input)?;
         return Ok(ParamExpr::Neg(Box::new(expr_signed_atom(input)?)));
     }
+    if opt('!').parse_next(input)?.is_some() {
+        let _depth = DepthGuard::enter(input)?;
+        return Ok(ParamExpr::Not(Box::new(expr_signed_atom(input)?)));
+    }
     expr_atom(input)
+}
+
+/// A call of the B-source function table: `name(arg, …)` with the
+/// function's number of arguments. An unknown name backtracks, so it reads
+/// as a reference and the `(` after it fails the expression.
+fn expr_call(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
+    let (name, _) = ident(input)?;
+    ws(input)?;
+    '('.parse_next(input)?;
+    let Some(func) = crate::expression::Func::from_name(&name.to_ascii_lowercase()) else {
+        return Err(ErrMode::Backtrack(ContextError::from_input(input)));
+    };
+    let mut args = vec![expr_cond(input)?];
+    loop {
+        ws(input)?;
+        if opt(',').parse_next(input)?.is_none() {
+            break;
+        }
+        args.push(expr_cond(input)?);
+    }
+    ws(input)?;
+    ')'.parse_next(input)?;
+    if args.len() != func.arity() {
+        return Err(ErrMode::Cut(ContextError::from_input(input)));
+    }
+    Ok(ParamExpr::Call(func, args))
 }
 
 fn expr_pow(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
@@ -335,9 +367,69 @@ fn expr_add(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
     }
 }
 
+/// The logical and comparison operators above a sum, each with its
+/// precedence: `||` loosest, then `&&`, then the comparisons.
+fn logic_op(input: &mut Input<'_>) -> ModalResult<Option<(LogicOp, u8)>> {
+    opt(alt((
+        "||".value((LogicOp::Or, 1)),
+        "&&".value((LogicOp::And, 2)),
+        "==".value((LogicOp::Eq, 3)),
+        "!=".value((LogicOp::Ne, 3)),
+        "<=".value((LogicOp::Le, 3)),
+        ">=".value((LogicOp::Ge, 3)),
+        "<".value((LogicOp::Lt, 3)),
+        ">".value((LogicOp::Gt, 3)),
+    )))
+    .parse_next(input)
+}
+
+/// Sums joined by comparisons, `&&` and `||`, each grouped to the left, by
+/// precedence climbing: one function for all three levels keeps the stack
+/// per level of parentheses small.
+fn expr_logic(input: &mut Input<'_>, min_prec: u8) -> ModalResult<ParamExpr> {
+    let mut acc = expr_add(input)?;
+    let mut chain = Vec::new();
+    loop {
+        ws(input)?;
+        let start = input.checkpoint();
+        let Some((op, prec)) = logic_op(input)? else {
+            return Ok(acc);
+        };
+        if prec < min_prec {
+            input.reset(&start);
+            return Ok(acc);
+        }
+        chain.push(DepthGuard::enter(input)?);
+        let rhs = expr_logic(input, prec + 1)?;
+        acc = ParamExpr::Logic(Box::new(acc), op, Box::new(rhs));
+    }
+}
+
+/// The whole expression: `c ? a : b`, grouped to the right, over `||`.
+fn expr_cond(input: &mut Input<'_>) -> ModalResult<ParamExpr> {
+    // Counts towards the depth cap like the levels below it: every `(`
+    // passes through here, and the stack each one takes is what the cap
+    // bounds.
+    let _depth = DepthGuard::enter(input)?;
+    let cond = expr_logic(input, 1)?;
+    ws(input)?;
+    if opt('?').parse_next(input)?.is_none() {
+        return Ok(cond);
+    }
+    let then = expr_cond(input)?;
+    ws(input)?;
+    ':'.parse_next(input)?;
+    let otherwise = expr_cond(input)?;
+    Ok(ParamExpr::Cond(
+        Box::new(cond),
+        Box::new(then),
+        Box::new(otherwise),
+    ))
+}
+
 /// Parse a `{...}` braced expression — the full ParamExpr grammar.
 fn brace_expr(input: &mut Input<'_>) -> ModalResult<(ParamExpr, Range<usize>)> {
-    delimited(('{', ws), expr_add, (ws, '}'))
+    delimited(('{', ws), expr_cond, (ws, '}'))
         .with_span()
         .parse_next(input)
 }

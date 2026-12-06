@@ -186,10 +186,11 @@ fn deeply_nested_expression_is_an_error_not_a_stack_overflow() {
 
 #[test]
 fn moderately_nested_expression_still_parses() {
-    let open = "(".repeat(100);
-    let close = ")".repeat(100);
+    // Each `(` takes three of the 256 levels (`?:`, `^` and the atom).
+    let open = "(".repeat(64);
+    let close = ")".repeat(64);
     let deck = format!("* t\nV1 a 0 1\nR1 a 0 {{{open}1k{close}}}\n.end\n");
-    parse_str(&deck).expect("100 levels is well inside the cap");
+    parse_str(&deck).expect("64 levels is well inside the cap");
 }
 
 /// Analysis cards that can't run fail at parse time, pointing at the card,

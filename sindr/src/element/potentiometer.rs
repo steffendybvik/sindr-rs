@@ -24,7 +24,8 @@ pub struct Potentiometer {
     pub nodes: [NodeId; 3],
     /// End-to-end resistance (Ω).
     pub resistance: f64,
-    /// Wiper position, 0.0 (at top) to 1.0 (at bottom).
+    /// Wiper position, 0.0 (at top) to 1.0 (at bottom). Default 0.5, mid-travel.
+    #[cfg_attr(feature = "serde", serde(default = "mid_travel"))]
     pub position: f64,
 }
 
@@ -88,4 +89,9 @@ impl Device for Potentiometer {
         deck.two_terminal(&top_name, &[t, w.clone()], top)?;
         deck.two_terminal(&bottom_name, &[w, b], bottom)
     }
+}
+
+#[cfg(feature = "serde")]
+fn mid_travel() -> f64 {
+    0.5
 }

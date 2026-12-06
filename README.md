@@ -86,7 +86,7 @@ Each analysis but `.tf` is checked against [ngspice](https://ngspice.sourceforge
 | Temperature sweep | 4 | 8e-7 | — |
 | AC | 15 | 3e-6 | 1e-4° phase |
 | Diode charge (AC) | 2 | 2e-4 | — |
-| Noise | 6 | 1e-6 | — |
+| Noise | 11 | 3e-6 | — |
 | Pole-zero | 2 | 1e-9 | — |
 | Transient | 16 | 3e-3 | 2.6 % of full scale |
 <!-- accuracy:end -->
@@ -100,6 +100,7 @@ Medians on an Apple M1 Pro, release build, one thread ([details](./sindr/README.
 | Circuit | Time |
 |---|---:|
 | Operating point, 100 diodes and resistors | 0.31 ms |
+| Same, re-solved after one resistor changes (`OpSession`) | 0.09 ms |
 | Transient, 100-stage RC ladder, 200 steps | 6.6 ms |
 | Half-wave rectifier, five 50 Hz cycles (5 000 steps) | 8 ms |
 
@@ -177,7 +178,7 @@ cargo run --example parse_netlist
 
 ## Status
 
-`0.3.2`, [published on crates.io](https://crates.io/crates/sindr). Until 1.0, a breaking change bumps the minor version (`0.4.0`) and anything else the patch (`0.3.3`), so `sindr = "0.3"` never breaks on `cargo update`. The road to 1.0 is in [`ROADMAP.md`](./ROADMAP.md).
+`0.4.0`, [published on crates.io](https://crates.io/crates/sindr). Until 1.0, a breaking change bumps the minor version (`0.5.0`) and anything else the patch (`0.4.1`), so `sindr = "0.4"` never breaks on `cargo update`. The road to 1.0 is in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Scope & limitations
 

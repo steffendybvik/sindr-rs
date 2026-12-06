@@ -97,6 +97,156 @@ fn rating_the_part_cannot_measure_is_unverified() {
     assert_eq!(vds.worst, None);
 }
 
+/// 10 V stepped at 10 µs into a discharged 10 µF through 10 Ω, R1 rated
+/// 1 W: its power `10·e^(−2t/τ)` W (τ = 100 µs) is over 1 W only at start-up.
+fn rc_inrush(rating_w: f64) -> Circuit {
+    let mut c = Circuit::new(
+        "0",
+        vec![
+            CircuitElement::VoltageSource(VoltageSource {
+                id: "V1".into(),
+                nodes: ["in".into(), "0".into()],
+                voltage: 0.0,
+                waveform: Some(Waveform::Pulse {
+                    v1: 0.0,
+                    v2: 10.0,
+                    delay: 1e-5,
+                    rise_time: 1e-7,
+                    fall_time: 1e-7,
+                    pulse_width: 1.0,
+                    period: 0.0,
+                }),
+            }),
+            res("R1", "in", "out", 10.0),
+            CircuitElement::Capacitor(Capacitor {
+                id: "C1".into(),
+                nodes: ["out".into(), "0".into()],
+                capacitance: 10e-6,
+            }),
+        ],
+    );
+    c.parts.insert(
+        "R1".into(),
+        rated(Ratings {
+            power: Some(rating_w),
+            ..Ratings::default()
+        }),
+    );
+    c
+}
+
+/// A part over its rating only while a capacitor charges reports when it
+/// went over and for how long: the window `τ/2·ln(10)` = 115.1 µs after
+/// the edge, where `10·e^(−2t/τ)` falls back through 1 W.
+#[test]
+fn start_up_overload_reports_its_window() {
+    let c = rc_inrush(1.0);
+    let result = solve_transient(&c, &TransientConfig::new(1e-3, 1e-6)).unwrap();
+    let report = check_ratings(&c, &result).unwrap();
+    let r1 = report
+        .for_part("R1")
+        .find(|r| r.rating == RatingKind::Power)
+        .unwrap();
+    assert_eq!(r1.status, RatingStatus::Exceeded);
+    // It crosses 1 W during the 0.1 µs edge, where V reaches √10 V.
+    let first = r1.first_exceeded.unwrap();
+    assert!(
+        (1e-5..1e-5 + 1e-7).contains(&first),
+        "first over at {first}"
+    );
+    let window = 100e-6 / 2.0 * 10f64.ln();
+    let over = r1.exceeded_for.unwrap();
+    assert!(
+        (over - window).abs() < 0.01 * window,
+        "over for {over}, want {window}"
+    );
+}
+
+/// Within its rating the whole run: never over, for no time at all.
+#[test]
+fn a_part_within_its_rating_is_over_for_no_time() {
+    let c = rc_inrush(20.0);
+    let result = solve_transient(&c, &TransientConfig::new(1e-3, 1e-6)).unwrap();
+    let report = check_ratings(&c, &result).unwrap();
+    assert!(report.exceeded().is_empty());
+    let r1 = report.for_part("R1").next().unwrap();
+    assert_eq!(r1.first_exceeded, None);
+    assert_eq!(r1.exceeded_for, Some(0.0));
+}
+
+/// An LED switched straight onto 5 V with no resistor is over its forward
+/// current from the edge on, and stays over for the rest of the run.
+#[test]
+fn led_without_a_resistor_fails_from_the_edge() {
+    let mut c = Circuit::new(
+        "0",
+        vec![
+            CircuitElement::VoltageSource(VoltageSource {
+                id: "V1".into(),
+                nodes: ["a".into(), "0".into()],
+                voltage: 0.0,
+                waveform: Some(Waveform::Pulse {
+                    v1: 0.0,
+                    v2: 5.0,
+                    delay: 1e-4,
+                    rise_time: 1e-6,
+                    fall_time: 1e-6,
+                    pulse_width: 1.0,
+                    period: 0.0,
+                }),
+            }),
+            CircuitElement::Led(Led {
+                id: "D1".into(),
+                nodes: ["a".into(), "0".into()],
+                color: "red".into(),
+                temperature: 300.15,
+            }),
+        ],
+    );
+    c.parts.insert(
+        "D1".into(),
+        rated(Ratings {
+            forward_current: Some(0.02),
+            ..Ratings::default()
+        }),
+    );
+    let result = solve_transient(&c, &TransientConfig::new(1e-3, 1e-5)).unwrap();
+    let report = check_ratings(&c, &result).unwrap();
+    let d1 = report
+        .for_part("D1")
+        .find(|r| r.rating == RatingKind::ForwardCurrent)
+        .unwrap();
+    assert_eq!(d1.status, RatingStatus::Exceeded);
+    // Over within the 1 µs edge, then for the 0.9 ms that follow.
+    let first = d1.first_exceeded.unwrap();
+    assert!(
+        (1e-4..1e-4 + 1e-6).contains(&first),
+        "first over at {first}"
+    );
+    let over = d1.exceeded_for.unwrap();
+    assert!((over - (1e-3 - first)).abs() < 1e-9, "over for {over}");
+}
+
+/// A DC operating point has no time, so neither field applies.
+#[test]
+fn a_dc_check_has_no_window() {
+    let mut c = Circuit::new(
+        "0",
+        vec![vsrc("V1", "a", "0", 12.0), res("R1", "a", "0", 100.0)],
+    );
+    c.parts.insert(
+        "R1".into(),
+        rated(Ratings {
+            power: Some(0.125),
+            ..Ratings::default()
+        }),
+    );
+    let report = check_ratings(&c, &solve_circuit(&c).unwrap()).unwrap();
+    let r1 = report.for_part("R1").next().unwrap();
+    assert_eq!(r1.status, RatingStatus::Exceeded);
+    assert_eq!((r1.first_exceeded, r1.exceeded_for), (None, None));
+}
+
 #[test]
 fn inrush_peak_is_caught_in_the_transient() {
     // A 10 V step into a discharged 10 µF through 10 Ω: R1 takes 10 W at
