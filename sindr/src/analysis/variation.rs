@@ -57,9 +57,10 @@
 
 use std::collections::HashMap;
 
+use crate::design::Placed;
 use crate::element::{Capacitor, CurrentSource, Inductor, Resistor, VoltageSource};
 use crate::measure::{Measurable, Measurement, Spec, SpecStatus};
-use crate::ratings::{check_ratings, RatingKind, RatingStatus};
+use crate::ratings::{check_flat, RatingKind, RatingStatus};
 use crate::{Circuit, CircuitElement, ConfigKind, SimError, SimulationResult};
 
 /// Which parameter of a component a [`Tolerance`] varies.
@@ -506,6 +507,13 @@ pub struct WorstRating {
     pub part: String,
     /// Which rating.
     pub rating: RatingKind,
+    /// For a part's pin limit, what it was measured on, as
+    /// [`RatingCheck::on`](crate::RatingCheck::on).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub on: Option<String>,
     /// The limit; `None` when the part doesn't set it.
     pub limit: Option<f64>,
     /// The worst value over every run; `None` when sindr can't measure it.
@@ -708,7 +716,8 @@ fn corner_plan(tolerances: &[Tolerance], which: &Corners) -> Result<Vec<Vec<f64>
 }
 
 /// Runs `analysis` over `sampling`'s runs and checks every part against
-/// its [`Ratings`](crate::Ratings) in each, as [`check_ratings`]: each
+/// its [`Ratings`](crate::Ratings) in each, as
+/// [`check_ratings`](crate::check_ratings): each
 /// part and rating at its worst over all of them, with the run, the
 /// tolerance values and (for a transient) the time behind it.
 ///
@@ -732,7 +741,7 @@ where
     let reports = run_all(plan.len(), |k| {
         let (circuit, values) = base.apply(&plan[k]);
         let report = analysis(&circuit)
-            .and_then(|result| check_ratings(&circuit, &result))
+            .map(|result| check_flat(&circuit, &base.placed, &result))
             .map_err(|e| e.to_string());
         (values, report)
     });
@@ -740,7 +749,7 @@ where
     let mut failed_runs = Vec::new();
     let mut checks: Vec<WorstRating> = Vec::new();
     // Each part's ratings and where they sit in `checks`.
-    let mut slots: HashMap<String, Vec<(RatingKind, usize)>> = HashMap::new();
+    let mut slots: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, (values, report)) in reports.into_iter().enumerate() {
         let report = match report {
             Ok(report) => report,
@@ -751,10 +760,10 @@ where
         };
         for check in report.checks {
             let found = slots.get(check.part.as_str()).and_then(|ratings| {
-                ratings
-                    .iter()
-                    .find(|(rating, _)| *rating == check.rating)
-                    .map(|&(_, slot)| slot)
+                ratings.iter().copied().find(|&slot| {
+                    let c: &WorstRating = &checks[slot];
+                    c.rating == check.rating && c.on == check.on && c.limit == check.limit
+                })
             });
             let slot = match found {
                 Some(slot) => slot,
@@ -762,10 +771,11 @@ where
                     slots
                         .entry(check.part.clone())
                         .or_default()
-                        .push((check.rating, checks.len()));
+                        .push(checks.len());
                     checks.push(WorstRating {
                         part: check.part.clone(),
                         rating: check.rating,
+                        on: check.on.clone(),
                         limit: check.limit,
                         worst: None,
                         margin_percent: None,
@@ -787,6 +797,10 @@ where
             };
             let worse = match (check.margin_percent, entry.margin_percent) {
                 (Some(new), Some(old)) => new < old,
+                // For a lowest-value limit the lowest is the worst.
+                _ if check.on.as_deref().is_some_and(|on| on.ends_with(" min")) => {
+                    entry.worst.is_none_or(|old| worst < old)
+                }
                 _ => entry.worst.is_none_or(|old| worst.abs() > old.abs()),
             };
             if worse {
@@ -818,12 +832,15 @@ where
 /// The flattened circuit and where each tolerance's component sits in it.
 struct Base {
     circuit: Circuit,
+    /// The placed parts, whose pin limits flattening would lose.
+    placed: Vec<Placed>,
     targets: Vec<(usize, Parameter, f64)>,
 }
 
 impl Base {
     fn new(circuit: &Circuit, tolerances: &[Tolerance]) -> Result<Base, SimError> {
-        let circuit = circuit.flattened()?.into_owned();
+        let (circuit, placed) = circuit.flattened_placed()?;
+        let circuit = circuit.into_owned();
         let mut targets = Vec::with_capacity(tolerances.len());
         for t in tolerances {
             if !(t.relative.is_finite() && (0.0..1.0).contains(&t.relative)) {
@@ -859,7 +876,11 @@ impl Base {
             })?;
             targets.push((index, t.parameter, nominal));
         }
-        Ok(Base { circuit, targets })
+        Ok(Base {
+            circuit,
+            placed,
+            targets,
+        })
     }
 
     /// The circuit with each tolerance's parameter at
