@@ -1836,9 +1836,7 @@ fn drop_idle_senses(out: &mut Circuit, placed: &mut [Placed]) {
         for (pin, sense) in &mut p.sense {
             if let Some(id) = sense.take_if(|id| uses.get(id.as_str()) == Some(&1)) {
                 let net = p.nets[pin].clone();
-                if let Some(n) = uses.get_mut(&net) {
-                    *n -= 1;
-                }
+                uses.entry(net.clone()).and_modify(|n| *n -= 1);
                 outside.insert(id, net);
             }
         }

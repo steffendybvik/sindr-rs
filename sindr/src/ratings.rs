@@ -402,8 +402,6 @@ pub(crate) fn check_flat(
     placed: &[Placed],
     result: &SimulationResult,
 ) -> RatingsReport {
-    let unplaced = unplaced(flat, placed);
-    let placed: Vec<&Placed> = placed.iter().chain(&unplaced).collect();
     let samples: Vec<Sample<'_>> = match &result.transient {
         Some(tran) => tran
             .timesteps
@@ -427,9 +425,12 @@ pub(crate) fn check_flat(
 
     let none = Ratings::default();
     let mut checks = Vec::new();
+    // Rated parts that are an element's own, with nothing else to check.
+    let mut own = 0;
     for element in &flat.components {
         let id = element.id();
         let part = flat.parts.get(id);
+        own += usize::from(part.is_some_and(|p| p.is_rated() && p.limits.is_empty()));
         let ratings = part.map_or(&none, |p| &p.ratings);
         let heated = part.is_some_and(|p| p.thermal.is_some());
         let needs = element.device().needed_ratings();
@@ -441,7 +442,7 @@ pub(crate) fn check_flat(
             }
             // A part's pin limits stand in for its primary element's own
             // ratings of the same kind: no unverified check beside them.
-            if limit.is_none() && covered(&placed, id, kind) {
+            if limit.is_none() && covered(placed, id, kind) {
                 continue;
             }
             let values = samples.iter().filter_map(|sample| {
@@ -452,7 +453,16 @@ pub(crate) fn check_flat(
         }
     }
     checks.extend(port_checks(flat, &samples));
-    placed_checks(flat, &placed, &samples, &mut checks);
+    let others = flat.parts.values().filter(|p| p.is_rated()).count() > own;
+    let unplaced = if others {
+        unplaced(flat, placed)
+    } else {
+        Vec::new()
+    };
+    let placed: Vec<&Placed> = placed.iter().chain(&unplaced).collect();
+    if !placed.is_empty() {
+        placed_checks(flat, &placed, &samples, &mut checks);
+    }
     RatingsReport { checks }
 }
 
@@ -460,14 +470,11 @@ pub(crate) fn check_flat(
 /// element's own. Which nets their pins were on is lost, so a voltage limit
 /// on them can't be verified, and mustn't go missing.
 fn unplaced(flat: &Circuit, placed: &[Placed]) -> Vec<Placed> {
-    let mut rated = flat.parts.iter().filter(|(_, p)| p.is_rated()).peekable();
-    if rated.peek().is_none() {
-        return Vec::new();
-    }
     let known: HashSet<&str> = placed.iter().map(|p| p.path.as_str()).collect();
     let ids: HashSet<&str> = flat.components.iter().map(CircuitElement::id).collect();
-    rated
-        .filter(|(path, _)| !known.contains(path.as_str()))
+    flat.parts
+        .iter()
+        .filter(|(path, part)| part.is_rated() && !known.contains(path.as_str()))
         .filter(|(path, part)| {
             let has_element = ids.contains(path.as_str());
             !(has_element && part.limits.is_empty()) && ids.iter().any(|id| is_in(id, path))
@@ -535,7 +542,7 @@ fn port_checks(flat: &Circuit, samples: &[Sample<'_>]) -> Vec<RatingCheck> {
 }
 
 /// Whether a part placed at `id` has a pin limit of `kind`'s sort.
-fn covered(placed: &[&Placed], id: &str, kind: RatingKind) -> bool {
+fn covered(placed: &[Placed], id: &str, kind: RatingKind) -> bool {
     placed.iter().filter(|p| p.path == id).any(|p| {
         p.part.limits.iter().any(|l| {
             matches!(
