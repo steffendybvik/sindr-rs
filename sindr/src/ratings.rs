@@ -472,12 +472,19 @@ pub(crate) fn check_flat(
 fn unplaced(flat: &Circuit, placed: &[Placed]) -> Vec<Placed> {
     let known: HashSet<&str> = placed.iter().map(|p| p.path.as_str()).collect();
     let ids: HashSet<&str> = flat.components.iter().map(CircuitElement::id).collect();
+    // A digital pin's port has its own check, in `port_checks`.
+    let is_port = |path: &str| {
+        flat.components
+            .iter()
+            .any(|e| matches!(e, CircuitElement::DigitalPin(p) if p.port.as_deref() == Some(path)))
+    };
     flat.parts
         .iter()
         .filter(|(path, part)| part.is_rated() && !known.contains(path.as_str()))
         .filter(|(path, part)| {
             let has_element = ids.contains(path.as_str());
-            !(has_element && part.limits.is_empty()) && ids.iter().any(|id| is_in(id, path))
+            !(part.limits.is_empty() && (has_element || is_port(path)))
+                && ids.iter().any(|id| is_in(id, path))
         })
         .map(|(path, part)| {
             let sense = part

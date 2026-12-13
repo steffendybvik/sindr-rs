@@ -519,6 +519,105 @@ limits = [{ kind = "voltage", pins = ["A", "B"], max = 1.0 }, { kind = "current"
 }
 
 #[test]
+fn data_from_outside_adds_to_a_parts_own() {
+    let limits = r#"ratings = { power = 0.01 }
+limits = [{ kind = "current", pin = "A", max = 0.001 }]"#;
+    let mut lib = library(&two(limits));
+    lib.load_str(
+        r#"
+format = "1.0"
+[module]
+name = "M"
+pins = ["A", "B"]
+[[instances]]
+id = "U1"
+block = "P"
+nodes = ["A", "B"]
+[parts.U1]
+reference = "U12"
+"#,
+    )
+    .unwrap();
+    let mut c = Circuit::new("gnd", vec![supply("in", "gnd", 10.0)]);
+    c.place(&lib, Instance::new("M1", "M", ["in", "gnd"]))
+        .unwrap();
+    use RatingStatus::{Exceeded, Within};
+    let r = report(&c);
+    assert_eq!(
+        status(&r, "M1.U1", RatingKind::Current, Some("A")),
+        Exceeded
+    );
+    assert_eq!(status(&r, "M1.U1", RatingKind::Power, None), Exceeded);
+    let flat = c.flatten().unwrap();
+    assert_eq!(flat.parts["M1.U1"].reference.as_deref(), Some("U12"));
+    // What the user gives for the same rating or pins wins, looser or not.
+    c.parts.insert(
+        "M1.U1".into(),
+        Part {
+            ratings: Ratings {
+                power: Some(1.0),
+                ..Ratings::default()
+            },
+            limits: vec![Limit::current("A", 0.1)],
+            ..Part::default()
+        },
+    );
+    let r = report(&c);
+    assert_eq!(status(&r, "M1.U1", RatingKind::Current, Some("A")), Within);
+    assert_eq!(status(&r, "M1.U1", RatingKind::Power, None), Within);
+}
+
+#[test]
+fn a_digital_pins_port_is_checked_once() {
+    let pin = r#"{ "type": "digital_pin", "id": "U1.PA0", "nodes": ["pad", "vdd", "gnd"],
+        "mode": "push_pull", "level": true, "port": "U1" }"#;
+    let mut c = Circuit::new(
+        "gnd",
+        vec![
+            supply("vdd", "gnd", 3.3),
+            serde_json::from_str(pin).unwrap(),
+            resistor("RL", "pad", "gnd", 1e3),
+        ],
+    );
+    c.parts.insert(
+        "U1".into(),
+        Part {
+            ratings: Ratings {
+                current: Some(0.2),
+                ..Ratings::default()
+            },
+            ..Part::default()
+        },
+    );
+    let r = report(&c);
+    assert_eq!(
+        status(&r, "U1", RatingKind::Current, None),
+        RatingStatus::Within
+    );
+}
+
+#[test]
+fn ratings_over_gives_the_failing_run_once() {
+    // At most 0 V, and the same limit given for the primary as well.
+    let limit = r#"limits = [{ kind = "voltage", pins = ["A", "B"], max = 0.0 }]"#;
+    let mut c = across(-2.0, &one(AB, limit, &format!("[parts.R]\n{limit}")));
+    c.components
+        .push(VoltageSource::dc("V2", ["b", "gnd"], 3.0).into());
+    c.instances[0] = Instance::new("U1", "P", ["in", "b"]);
+    c.components[0] = supply("in", "gnd", 1.0);
+    // V2 at 0.3 V then 5.7 V: A to B is 0.7 V, then -4.7 V.
+    let corners = Sampling::Corners {
+        tolerances: vec![Tolerance::uniform("V2", Parameter::Voltage, 0.9)],
+        which: Corners::All,
+    };
+    let spread = ratings_over(&c, &corners, solve_op).unwrap();
+    let on: Vec<_> = spread.checks.iter().filter(|k| k.on.is_some()).collect();
+    assert_eq!(on.len(), 1);
+    assert_eq!((on[0].run, on[0].exceeded_runs), (Some(0), 1));
+    assert!((on[0].worst.unwrap() - 0.7).abs() < 1e-9);
+}
+
+#[test]
 fn keys_for_others_are_ignored_in_nested_tables() {
     let text = |format: &str, key: &str| {
         format!(

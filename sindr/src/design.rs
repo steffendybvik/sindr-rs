@@ -817,8 +817,8 @@ impl Part {
     }
 
     /// Adds `other`, data for the same physical part: what this one sets
-    /// stays, except that the tighter of two ratings holds.
-    fn join(&mut self, other: &Part) {
+    /// stays, and `both` picks between two ratings of one kind.
+    fn join(&mut self, other: &Part, both: fn(f64, f64) -> f64) {
         fn or<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>) {
             if mine.is_none() {
                 mine.clone_from(theirs);
@@ -837,8 +837,12 @@ impl Part {
         if self.pins.is_empty() {
             self.pins.clone_from(&other.pins);
         }
-        self.limits.extend(other.limits.iter().cloned());
-        self.ratings = self.ratings.tighter(&other.ratings);
+        for limit in &other.limits {
+            if !self.limits.contains(limit) {
+                self.limits.push(limit.clone());
+            }
+        }
+        self.ratings = self.ratings.joined(&other.ratings, both);
     }
 }
 
@@ -910,6 +914,14 @@ impl Limit {
     pub fn with_min(mut self, min: f64) -> Self {
         self.min = Some(min);
         self
+    }
+
+    /// Whether this limit bounds all that `other` does, on the same pins.
+    fn replaces(&self, other: &Limit) -> bool {
+        self.kind == other.kind
+            && self.pins == other.pins
+            && (self.min.is_some() || other.min.is_none())
+            && (self.max.is_some() || other.max.is_none())
     }
 
     /// Why this limit can't be checked on a part with `ports`, if it can't.
@@ -1180,26 +1192,26 @@ pub struct Ratings {
 }
 
 impl Ratings {
-    /// The lower limit of each kind, of those set.
-    fn tighter(&self, other: &Ratings) -> Ratings {
-        let low = |a: Option<f64>, b: Option<f64>| match (a, b) {
-            (Some(a), Some(b)) => Some(a.min(b)),
+    /// Each rating set on either side, and `both` of the two where both are.
+    fn joined(&self, other: &Ratings, both: fn(f64, f64) -> f64) -> Ratings {
+        let pick = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) => Some(both(a, b)),
             (a, b) => a.or(b),
         };
         Ratings {
-            power: low(self.power, other.power),
-            voltage: low(self.voltage, other.voltage),
-            current: low(self.current, other.current),
-            reverse_voltage: low(self.reverse_voltage, other.reverse_voltage),
-            forward_current: low(self.forward_current, other.forward_current),
-            vce: low(self.vce, other.vce),
-            vcb: low(self.vcb, other.vcb),
-            veb: low(self.veb, other.veb),
-            ic: low(self.ic, other.ic),
-            vds: low(self.vds, other.vds),
-            vgs: low(self.vgs, other.vgs),
-            id: low(self.id, other.id),
-            tj_max: low(self.tj_max, other.tj_max),
+            power: pick(self.power, other.power),
+            voltage: pick(self.voltage, other.voltage),
+            current: pick(self.current, other.current),
+            reverse_voltage: pick(self.reverse_voltage, other.reverse_voltage),
+            forward_current: pick(self.forward_current, other.forward_current),
+            vce: pick(self.vce, other.vce),
+            vcb: pick(self.vcb, other.vcb),
+            veb: pick(self.veb, other.veb),
+            ic: pick(self.ic, other.ic),
+            vds: pick(self.vds, other.vds),
+            vgs: pick(self.vgs, other.vgs),
+            id: pick(self.id, other.id),
+            tj_max: pick(self.tj_max, other.tj_max),
         }
     }
 
@@ -1635,19 +1647,32 @@ impl<'a> Expander<'a> {
                     set_field(&mut part, &b.field, value).map_err(bad)?;
                 }
                 if let Some(of_primary) = of_primary {
-                    part.join(of_primary);
+                    part.join(of_primary, f64::min);
                 }
                 Some(part)
             }
             None => None,
         };
         // An entry for the instance from outside (the user's, or a module's
-        // around it) wins, as it does in `parts`, so its limits are the
-        // ones checked and sensed.
+        // around it) wins field by field. What it leaves out is still the
+        // part's: naming a reference doesn't drop a limit. A limit it gives
+        // on the same pins stands in for the part's.
         let part = match self.out.parts.get(&path) {
-            Some(given) if bound_part.is_some() || given.is_rated() => Some(given.clone()),
-            _ => bound_part.clone(),
+            Some(given) => match bound_part {
+                Some(mut own) => {
+                    own.limits
+                        .retain(|l| !given.limits.iter().any(|g| g.replaces(l)));
+                    let mut given = given.clone();
+                    given.join(&own, |given, _| given);
+                    Some(given)
+                }
+                None => given.is_rated().then(|| given.clone()),
+            },
+            None => bound_part,
         };
+        if let Some(part) = &part {
+            self.out.parts.insert(path.clone(), part.clone());
+        }
         if let Some(part) = part {
             let outside: HashMap<String, String> = ports
                 .iter()
@@ -1718,12 +1743,6 @@ impl<'a> Expander<'a> {
                 join(&path, id)
             }
         };
-        if let Some(part) = &bound_part {
-            self.out
-                .parts
-                .entry(path.clone())
-                .or_insert_with(|| part.clone());
-        }
         let present = |id: &str| -> Result<bool, DesignError> {
             match body.when.get(id) {
                 None => Ok(true),
