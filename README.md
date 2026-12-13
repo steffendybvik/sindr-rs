@@ -13,6 +13,7 @@ A circuit simulator you embed in Rust: build a circuit as a typed value, solve i
 - **Pure Rust, no C.** No `unsafe` in any crate (each has `#![forbid(unsafe_code)]`), no libngspice to install, no global state: run as many simulations in parallel threads as you like.
 - **Builds for WebAssembly.** `wasm32-unknown-unknown` with every feature on, so the same engine runs in a web app.
 - **Answers design questions.** `check_ratings` says whether each part stays inside its absolute maximum ratings, self-heating flags thermal runaway, and `check_specs` turns `.meas`-style measurements into pass/fail with margins.
+- **Parts and modules from files.** Describe a part or a board in TOML, with its pins, parameters, ratings and limits, and place it by name with [`sindr::library`](./sindr/README.md#parts-and-modules-from-files).
 - **Real parts as primitives.** 39 element types: the usual R, L, C, sources and semiconductors, plus LEDs, zeners, linear and switching regulators, op-amps, comparators, relays, fuses, switches, potentiometers, thermistors, photoresistors, transformers, batteries, crystals, ferrite beads, DC motors, MCU pins and logic gates.
 - **Checked against ngspice.** Every analysis ngspice also runs, except `.tf`, has golden cases solved by both (below).
 
@@ -20,7 +21,7 @@ A circuit simulator you embed in Rust: build a circuit as a typed value, solve i
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
 How much current does a red LED draw from 5 V through 220 Ω?
@@ -61,7 +62,7 @@ fn main() -> Result<(), sindr::SimError> {
 }
 ```
 
-More in [`sindr/examples/`](./sindr/examples): RC transient, BJT amplifier, Bode plot, DC sweep, a SPICE deck.
+More in [`sindr/examples/`](./sindr/examples): RC transient, BJT amplifier, Bode plot, DC sweep, parts from files, a SPICE deck.
 
 ## Crates
 
@@ -158,7 +159,7 @@ A SPICE3 netlist parser ships inside `sindr` as the `spice` feature, on by defau
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
 ```rust,ignore
