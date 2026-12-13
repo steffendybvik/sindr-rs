@@ -459,11 +459,19 @@ fn paren_value_list(input: &mut Input<'_>) -> ModalResult<Vec<ParamExpr>> {
     .parse_next(input)
 }
 
-/// Element ID: prefix character + remainder of identifier.
+/// An element's name: as in ngspice any token, from a letter on, so a
+/// flattened `rx1.r1` is one.
+fn element_name(input: &mut Input<'_>) -> ModalResult<(String, Range<usize>)> {
+    token
+        .verify(|(s, _): &(String, _)| s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+        .parse_next(input)
+}
+
+/// Element ID: prefix character + remainder of its name.
 fn element_id(input: &mut Input<'_>) -> ModalResult<(String, char, Range<usize>)> {
     // `verify_map` returns `None` (a parse error) for an empty identifier,
     // which also makes `chars().next()` total — no unwrap needed.
-    ident
+    element_name
         .verify_map(|(s, span)| {
             let prefix = s.chars().next()?;
             Some((s, prefix, span))
@@ -531,7 +539,7 @@ fn parse_current_controlled(input: &mut Input<'_>) -> ModalResult<RawElement> {
     let (id, prefix, id_span) = element_id(input)?;
     let nodes = nodes_n(input, 2)?;
     ws(input)?;
-    let (source, _) = ident(input)?;
+    let (source, _) = element_name(input)?;
     let (value, val_span) = final_value(input)?;
     let body = RawElementBody::CurrentControlled { source, value };
     Ok(element_line(id, prefix, id_span, nodes, body, val_span.end))
@@ -541,9 +549,9 @@ fn parse_current_controlled(input: &mut Input<'_>) -> ModalResult<RawElement> {
 fn parse_coupling(input: &mut Input<'_>) -> ModalResult<RawElement> {
     let (id, prefix, id_span) = element_id(input)?;
     ws(input)?;
-    let (l1, _) = ident(input)?;
+    let (l1, _) = element_name(input)?;
     ws(input)?;
-    let (l2, _) = ident(input)?;
+    let (l2, _) = element_name(input)?;
     let (k, val_span) = final_value(input)?;
     let body = RawElementBody::Coupling {
         inductors: [l1, l2],
@@ -1306,7 +1314,7 @@ fn parse_card_tran(input: &mut Input<'_>) -> ModalResult<RawCard> {
 fn parse_card_dc(input: &mut Input<'_>) -> ModalResult<RawCard> {
     let sweep = |input: &mut Input<'_>| -> ModalResult<(String, Vec<ParamExpr>)> {
         ws(input)?;
-        let (source, _) = ident(input)?;
+        let (source, _) = element_name(input)?;
         let mut args: Vec<ParamExpr> = Vec::new();
         while args.len() < 3 {
             ws(input)?;
@@ -1376,7 +1384,7 @@ fn output_variable(input: &mut Input<'_>) -> ModalResult<crate::TfOutput> {
             node: node.into(),
             reference: reference.map(|(r, _)| r.into()),
         }),
-        delimited(('i', ws, '(', ws), ident, (ws, ')')).map(|(source_id, _)| {
+        delimited(('i', ws, '(', ws), element_name, (ws, ')')).map(|(source_id, _)| {
             crate::TfOutput::Current {
                 source_id: source_id.into(),
             }
@@ -1436,7 +1444,7 @@ fn parse_card_tf(input: &mut Input<'_>) -> ModalResult<RawCard> {
     ws(input)?;
     let output = output_variable(input)?;
     ws(input)?;
-    let (source, _) = ident(input)?;
+    let (source, _) = element_name(input)?;
     ws(input)?;
     if !input.is_empty() {
         return Err(ErrMode::from_input(input));
@@ -1460,7 +1468,7 @@ fn parse_card_noise(input: &mut Input<'_>) -> ModalResult<RawCard> {
         return Err(ErrMode::from_input(input));
     };
     ws(input)?;
-    let (source, _) = ident(input)?;
+    let (source, _) = element_name(input)?;
     ws(input)?;
     let (sweep_kw, _) = ident(input)?;
     let sweep = match sweep_kw.as_str() {

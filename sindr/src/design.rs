@@ -415,6 +415,7 @@ pub struct Instance {
     /// Name of the block it places, a key of [`Circuit::blocks`].
     pub block: String,
     /// The caller's nets, bound to [`Block::ports`] by position.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub nodes: Vec<String>,
     /// Which of the block's variants to place. `None` is the block's
     /// [`default_variant`](Block::default_variant).
@@ -843,6 +844,16 @@ impl Part {
             }
         }
         self.ratings = self.ratings.joined(&other.ratings, both);
+    }
+
+    /// Fills in what this data for a part leaves out from `own`, the data
+    /// the part came with: naming a reference doesn't drop a limit. A limit
+    /// given on the same pins stands in for the part's.
+    pub(crate) fn fill(&mut self, own: &Part) {
+        let mut own = own.clone();
+        own.limits
+            .retain(|l| !self.limits.iter().any(|g| g.replaces(l)));
+        self.join(&own, |given, _| given);
     }
 }
 
@@ -1406,8 +1417,9 @@ pub enum DesignError {
         /// Full path of the instance.
         instance: String,
     },
-    /// Flattening would make more than [`MAX_ELEMENTS`] elements.
-    #[error("the design flattens to more than {MAX_ELEMENTS} elements")]
+    /// Flattening would make more than [`MAX_ELEMENTS`] elements, counting
+    /// each instance on the way as one.
+    #[error("the design flattens to more than {MAX_ELEMENTS} elements and instances")]
     TooLarge,
 }
 
@@ -1473,7 +1485,7 @@ impl Circuit {
         if self.size_bound() > MAX_ELEMENTS {
             let mut sizes = HashMap::new();
             let mut stack = Vec::new();
-            let mut total = self.components.len();
+            let mut total = self.components.len().saturating_add(self.instances.len());
             for instance in &self.instances {
                 total = total.saturating_add(self.size(instance, &mut stack, &mut sizes));
             }
@@ -1493,8 +1505,8 @@ impl Circuit {
 
 impl Circuit {
     /// At least the sum of [`size`](Self::size) over the design, without
-    /// looking a block up: each scope holds at most `c` elements and `i`
-    /// instances, nested no deeper than [`MAX_DEPTH`] or the number of
+    /// looking a block up: each scope holds at most `c` elements and
+    /// instances, `i` of them instances, nested no deeper than [`MAX_DEPTH`] or the number of
     /// blocks (a block twice on one path is recursion).
     fn size_bound(&self) -> usize {
         let (mut c, mut i) = (0, 0);
@@ -1506,7 +1518,7 @@ impl Circuit {
                     .map(|v| (&v.components, &v.instances)),
             );
             for (components, instances) in bodies {
-                c = c.max(components.len());
+                c = c.max(components.len() + instances.len());
                 i = i.max(instances.len());
             }
         }
@@ -1518,9 +1530,11 @@ impl Circuit {
         }
         per.saturating_mul(self.instances.len())
             .saturating_add(self.components.len())
+            .saturating_add(self.instances.len())
     }
 
-    /// How many elements `instance` flattens to, saturating; 0 for what
+    /// How many elements and instances `instance` holds at every level,
+    /// saturating; 0 for what
     /// [`Expander::expand`] reports as an error (an unknown block or
     /// variant, recursion, too deep).
     fn size<'a>(
@@ -1543,7 +1557,7 @@ impl Circuit {
             return 0;
         };
         stack.push(&instance.block);
-        let mut n = body.components.len();
+        let mut n = body.components.len() + body.instances.len();
         for child in body.instances {
             n = n.saturating_add(self.size(child, stack, sizes));
         }
@@ -1654,16 +1668,12 @@ impl<'a> Expander<'a> {
             None => None,
         };
         // An entry for the instance from outside (the user's, or a module's
-        // around it) wins field by field. What it leaves out is still the
-        // part's: naming a reference doesn't drop a limit. A limit it gives
-        // on the same pins stands in for the part's.
+        // around it) wins field by field.
         let part = match self.out.parts.get(&path) {
             Some(given) => match bound_part {
-                Some(mut own) => {
-                    own.limits
-                        .retain(|l| !given.limits.iter().any(|g| g.replaces(l)));
+                Some(own) => {
                     let mut given = given.clone();
-                    given.join(&own, |given, _| given);
+                    given.fill(&own);
                     Some(given)
                 }
                 None => given.is_rated().then(|| given.clone()),
@@ -1805,6 +1815,7 @@ impl<'a> Expander<'a> {
             self.out
                 .parts
                 .entry(local(id))
+                .and_modify(|given| given.fill(part))
                 .or_insert_with(|| part.clone());
         }
 
@@ -2206,9 +2217,6 @@ where
         if !rest.is_empty() {
             return put(table.entry(first).or_insert(Value::Null), rest, value);
         }
-        if matches!(first, "id" | "type" | "nodes") {
-            return Err("can't be set from a parameter".into());
-        }
         table.insert(first.to_string(), value);
         Ok(())
     }
@@ -2218,6 +2226,10 @@ where
     };
     let mut json = serde_json::to_value(&*target).map_err(|e| e.to_string())?;
     let path: Vec<&str> = field.split('.').collect();
+    // Only the element's own: `ratings.id` is a drain current.
+    if matches!(path[0], "id" | "type" | "nodes") {
+        return Err("can't be set from a parameter".into());
+    }
     put(&mut json, &path, value.clone())?;
     let updated: T = serde_json::from_value(json).map_err(|e| format!("doesn't fit: {e}"))?;
     // A field the target doesn't have is dropped on the way back: refuse

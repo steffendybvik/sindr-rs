@@ -6435,6 +6435,7 @@ pub struct Instance {
     /// Name of the block it places, a key of [`Circuit::blocks`].
     pub block: String,
     /// The caller's nets, bound to [`Block::ports`] by position.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub nodes: Vec<String>,
     /// Which of the block's variants to place. `None` is the block's
     /// [`default_variant`](Block::default_variant).
@@ -7084,8 +7085,9 @@ pub enum DesignError {
         /// Full path of the instance.
         instance: String,
     },
-    /// Flattening would make more than [`MAX_ELEMENTS`] elements.
-    #[error("the design flattens to more than {MAX_ELEMENTS} elements")]
+    /// Flattening would make more than [`MAX_ELEMENTS`] elements, counting
+    /// each instance on the way as one.
+    #[error("the design flattens to more than {MAX_ELEMENTS} elements and instances")]
     TooLarge,
 }
 
@@ -11412,13 +11414,24 @@ impl Circuit {
     /// and adds the instance. The circuit then needs no library to solve.
     /// A block the circuit already has, the same as the library's, is kept.
     ///
+    /// Returns what was left out of the vendor models it read: lines sindr
+    /// doesn't take, and elements outside any `.subckt`. A model with a
+    /// warning may not behave as its vendor means it to. A model's
+    /// `.global` nets become the circuit's.
+    ///
     /// # Errors
     ///
     /// [`LibraryError::Unknown`] for a block the library doesn't have, here
     /// or anywhere inside, and [`LibraryError::Conflict`] for one the
-    /// circuit already has with different content. Either way the circuit
-    /// is left as it was.
-    pub fn place(&mut self, library: &Library, instance: Instance) -> Result<(), LibraryError> { … }
+    /// circuit already has with different content, and
+    /// [`LibraryError::Model`] for a vendor model that can't be read, or
+    /// whose `.global` net another block has as a net of its own. The
+    /// circuit is then left as it was.
+    pub fn place(
+        &mut self,
+        library: &Library,
+        instance: Instance,
+    ) -> Result<Vec<ImportWarning>, LibraryError> { … }
 }
 ```
 
