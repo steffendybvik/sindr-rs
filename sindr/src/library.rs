@@ -90,6 +90,7 @@ use crate::design::{
     check_params, Binding, Block, BlockParam, Instance, Limit, LimitKind, ModelRef, ModelSource,
     ParamValue, Part, PartBinding, Pin, Provenance, Ratings, Resolved, Scope, Variant,
 };
+use crate::import::ImportWarning;
 
 /// The newest file format this sindr reads: files of the same major
 /// version load, a newer minor one with its unknown keys ignored.
@@ -486,7 +487,7 @@ impl Library {
 
         // A block's own body is one of its variants. A file with only
         // [variants] makes its default (or first) the block's own, keeping
-        // the file's top-level [parts].
+        // the file's top-level [parts], which are for every variant.
         // A vendor model is read when placed, so it can't be the own body.
         let mut base_variant = None;
         let mut default_variant = header.default_variant.clone();
@@ -503,7 +504,20 @@ impl Library {
             }
             if let Some((vname, mut body)) = pick.and_then(|p| variants.remove_entry(&p)) {
                 for (id, part) in std::mem::take(&mut own.parts) {
-                    body.parts.entry(id).or_insert(part);
+                    let scope = id.split('.').next().unwrap_or(&id);
+                    let native = variants.values_mut().filter(|v| {
+                        v.components.iter().any(|c| c.id() == id)
+                            || v.instances.iter().any(|i| i.id == scope)
+                    });
+                    for parts in native
+                        .map(|v| &mut v.parts)
+                        .chain(std::iter::once(&mut body.parts))
+                    {
+                        parts
+                            .entry(id.clone())
+                            .and_modify(|given| given.fill(&part))
+                            .or_insert_with(|| part.clone());
+                    }
                 }
                 body.primary = body.primary.or(own.primary.take());
                 own = body;
@@ -999,16 +1013,28 @@ impl Circuit {
     /// and adds the instance. The circuit then needs no library to solve.
     /// A block the circuit already has, the same as the library's, is kept.
     ///
+    /// Returns what was left out of the vendor models it read: lines sindr
+    /// doesn't take, and elements outside any `.subckt`. A model with a
+    /// warning may not behave as its vendor means it to. A model's
+    /// `.global` nets become the circuit's.
+    ///
     /// # Errors
     ///
     /// [`LibraryError::Unknown`] for a block the library doesn't have, here
     /// or anywhere inside, and [`LibraryError::Conflict`] for one the
-    /// circuit already has with different content. Either way the circuit
-    /// is left as it was.
-    pub fn place(&mut self, library: &Library, instance: Instance) -> Result<(), LibraryError> {
+    /// circuit already has with different content, and
+    /// [`LibraryError::Model`] for a vendor model that can't be read, or
+    /// whose `.global` net another block has as a net of its own. The
+    /// circuit is then left as it was.
+    pub fn place(
+        &mut self,
+        library: &Library,
+        instance: Instance,
+    ) -> Result<Vec<ImportWarning>, LibraryError> {
         let mut needed: BTreeMap<String, Block> = BTreeMap::new();
         let mut models: BTreeMap<String, Block> = BTreeMap::new();
-        let mut globals: Vec<String> = Vec::new();
+        let mut globals: Vec<ModelGlobal> = Vec::new();
+        let mut warnings = Vec::new();
         let mut unread: BTreeMap<(String, String), String> = BTreeMap::new();
         let mut todo = vec![instance.block.clone()];
         while let Some(name) = todo.pop() {
@@ -1033,7 +1059,15 @@ impl Circuit {
                         v.components = read.components;
                         v.instances = read.instances;
                         models.extend(read.blocks);
-                        globals.extend(read.globals);
+                        globals.extend(read.globals.into_iter().map(|net| ModelGlobal {
+                            block: name.clone(),
+                            variant: vname.clone(),
+                            net,
+                        }));
+                        warnings.extend(read.warnings.into_iter().map(|w| ImportWarning {
+                            component: instance.id.clone(),
+                            message: format!("`{name}` variant `{vname}`: {w}"),
+                        }));
                     }
                     Err(reason) => {
                         unread.insert((name.clone(), vname.clone()), reason);
@@ -1072,14 +1106,28 @@ impl Circuit {
             }
             placed.insert(name, block);
         }
+        globals.retain(|g| !self.globals.contains(&g.net));
+        let kept = self.blocks.iter().filter(|(n, _)| !placed.contains_key(*n));
+        for (name, block) in kept.chain(&placed) {
+            if let Some(g) = globals.iter().find(|g| g.joins(name, block, &globals)) {
+                return Err(LibraryError::Model {
+                    name: g.block.clone(),
+                    variant: g.variant.clone(),
+                    reason: format!(
+                        "its `.global {}` would join the net `{}` inside `{name}`",
+                        g.net, g.net
+                    ),
+                });
+            }
+        }
         self.blocks.extend(placed);
         for g in globals {
-            if !self.globals.contains(&g) {
-                self.globals.push(g);
+            if !self.globals.contains(&g.net) {
+                self.globals.push(g.net);
             }
         }
         self.instances.push(instance);
-        Ok(())
+        Ok(warnings)
     }
 
     /// Reads variant `variant` of `block`'s vendor model `m` into a body
@@ -1107,6 +1155,14 @@ impl Circuit {
             .ok_or_else(|| format!("model file `{}` isn't found", m.file))?;
         let model = parse_model(&text, &m.name, m.pins.len(), block)
             .map_err(|e| format!("model file `{}` {e}", m.file))?;
+        let mut warnings = model.warnings;
+        if model.outside > 0 {
+            warnings.push(format!(
+                "{} element{} outside any .subckt ignored",
+                model.outside,
+                if model.outside == 1 { "" } else { "s" }
+            ));
+        }
         let prefix = format!("{block}:{variant}:");
         let mut blocks: BTreeMap<String, Block> = model
             .blocks
@@ -1194,6 +1250,7 @@ impl Circuit {
             instances: top.instances,
             blocks,
             globals: model.globals,
+            warnings,
         })
     }
 
@@ -1231,4 +1288,44 @@ struct ReadModel {
     instances: Vec<Instance>,
     blocks: BTreeMap<String, Block>,
     globals: Vec<String>,
+    /// What was left out of it.
+    warnings: Vec<String>,
+}
+
+/// A net the vendor model of `block`'s `variant` declares `.global`.
+struct ModelGlobal {
+    block: String,
+    variant: String,
+    net: String,
+}
+
+impl ModelGlobal {
+    /// Whether this net, made the circuit's, would join one that block
+    /// `name` has as its own. A model that declares it too (in `all`) means
+    /// the shared one, and a part's pin of the name stays its pin.
+    fn joins(&self, name: &str, block: &Block, all: &[ModelGlobal]) -> bool {
+        let declared = |scope: &str| {
+            all.iter()
+                .filter(|g| g.net == self.net)
+                .any(|g| scope.starts_with(&format!("{}:{}:", g.block, g.variant)))
+        };
+        if block.part.is_some() && block.ports.contains(&self.net) {
+            return false;
+        }
+        let uses = |components: &[CircuitElement], instances: &[Instance]| {
+            components
+                .iter()
+                .any(|c| c.nodes().iter().any(|n| **n == *self.net))
+                || instances.iter().any(|i| {
+                    i.nodes
+                        .iter()
+                        .chain(i.nets.values())
+                        .any(|n| *n == self.net)
+                })
+        };
+        (uses(&block.components, &block.instances) && !declared(name))
+            || block.variants.iter().any(|(vname, v)| {
+                uses(&v.components, &v.instances) && !declared(&format!("{name}:{vname}:"))
+            })
+    }
 }

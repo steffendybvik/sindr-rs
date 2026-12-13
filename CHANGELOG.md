@@ -32,7 +32,8 @@ transient that gets past a Newton failure in fewer steps.
 
 - **Part and module files** (the `library` feature, on by default):
   `Library::load_str` and `load_dir` read `format = "1.0"` TOML files,
-  each a part or a module, and `Circuit::place` puts one in a circuit.
+  each a part or a module, and `Circuit::place` puts one in a circuit,
+  returning a warning for each line of a vendor model sindr can't take.
   Unknown keys in the file's tables, `ratings`, `thermal` and `parts`
   are an error, as is a number that is `nan` or `inf`.
 - **Block parameters:** `Block::params` with defaults, ranges and `fixed`;
@@ -73,6 +74,13 @@ transient that gets past a Newton failure in fewer steps.
 
 - Capacitors, inductors, varactors and transformers no longer heat a part:
   they store energy and give it back.
+- The parser takes any token from a letter on as an element's name, as
+  ngspice does, so it reads the flattened names (`RX1.R1`) `to_netlist`
+  writes.
+- Part data in `Circuit::parts` for an element inside a block adds to what
+  the block gives it, and wins field by field.
+- `MAX_ELEMENTS` counts instances too, so nested blocks holding no
+  elements are refused as well.
 - `Circuit::flatten` drops the blocks of a circuit with no instances, as
   its docs say.
 - A transient whose Newton solve fails cuts its step by 8 (not 2) and

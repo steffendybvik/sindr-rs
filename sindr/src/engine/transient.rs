@@ -1217,6 +1217,9 @@ impl Stepper {
                 t_next
             };
 
+            // A landing step can be a rounding error longer than the floor:
+            // cutting it to the floor would land on the same point again.
+            let can_cut = dt > h_min * (1.0 + 1e-6);
             let integ = Integrator::for_step(config.method, dt, s.h_prev);
             // Whether this step jumped an edge (pseudo-transient continuation).
             let mut jumped = false;
@@ -1226,7 +1229,7 @@ impl Stepper {
                     // Cut by 8, as SPICE does: a step Newton can't take is
                     // usually far too long, not just too long (the run nearing a
                     // regenerative edge), and each failure costs a full Newton.
-                    Err(e) if e.is_retryable() && dt > h_min => {
+                    Err(e) if e.is_retryable() && can_cut => {
                         s.stats.newton_rejections += 1;
                         retried = true;
                         s.h = (dt / NEWTON_CUT).max(h_min);
@@ -1293,7 +1296,7 @@ impl Stepper {
                 {
                     let k = f64::from(integ.order + 1);
                     let factor = 0.9 * ratio.powf(-1.0 / k);
-                    if ratio > 1.0 && dt > h_min {
+                    if ratio > 1.0 && can_cut {
                         s.stats.lte_rejections += 1;
                         s.h = dt * factor.clamp(0.25, 0.9);
                         continue;
