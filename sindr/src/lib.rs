@@ -90,6 +90,7 @@
 //! | Solver options (`.options`, `.nodeset`) | [`Solver`], [`SolverOptions`] | Tolerances, iteration budget, gmin and source stepping, and a nodeset seeding Newton for every analysis's bias point. The free functions use the defaults |
 //! | Self-heating | [`solve_op`], [`solve_circuit`], [`solve_transient`], [`dc_sweep()`] | A part with [`Thermal`] data heats by its dissipation; DC iterates to a balance, transient carries a thermal RC. The small-signal analyses linearise at the heated bias point. Results in `junction_temperatures`; no balance is [`SimError::ThermalRunaway`] |
 //! | Monte Carlo and corners | [`variation::monte_carlo`], [`variation::corners`] | Any analysis repeated with parts drawn within their tolerances (uniform or Gaussian, seeded) or at every low/high corner; each [`measure::Measurement`] per run, with mean, standard deviation, min, max and yield; specs and ratings at their worst run, with the condition behind it ([`variation::ratings_over`]) |
+//! | Parts and modules (feature `library`) | [`library::Library`], [`Circuit::place`] | Components and boards read from TOML files: pins, parameters with ranges, variants (a vendor `.subckt` by reference among them), ratings, pin limits and a thermal path. Placed as an [`Instance`], checked by [`check_ratings`] whatever is inside |
 //! | Ratings check | [`check_ratings`] | Each part against its absolute maximum [`Ratings`], at the operating point or every transient step. Missing ratings report unverified |
 //! | Measurements and specs (`.meas`) | [`check_specs`] | [`Measurement`]s (value at x, min/max/avg/RMS, crossings, delay, rise/fall, settling, −3 dB) on any result; [`Spec`] limits give pass/fail and margin |
 //! | Fourier (`.four`) and FFT | [`Fourier`], [`Fft`] | Harmonics and THD of a transient signal at a fundamental, as ngspice's `.four` (last period, 200-point linear resample); a windowed (Hann, Hamming, Blackman, flat-top or none) radix-2 FFT of a uniform resample, scaled to peak amplitude |
@@ -131,8 +132,8 @@
 //! voltage have settled. When plain Newton–Raphson fails, the DC solve retries with gmin stepping
 //! (1e-2 S down to 1e-12 S), then with source stepping (every source ramped
 //! up from zero); [`SimulationResult::convergence_aid`] says which one was
-//! needed. A transient step whose Newton solve fails is retried at half the
-//! step.
+//! needed. A transient step whose Newton solve fails is retried at an eighth
+//! of the step.
 //!
 //! ## Netlist import for editors
 //!
@@ -202,6 +203,8 @@
 //!   the shape of a netlist, config or result to other tools.
 //! - `spice` — the SPICE3 netlist parser and writer in [`spice`] (see
 //!   below).
+//! - `library` — part and module files: [`library::Library`] and
+//!   [`Circuit::place`].
 //! - `examples` — exposes [`get_examples`]: the built-in named circuits
 //!   (voltage divider, BJT amp, RC transient, etc.) with ids and
 //!   descriptions. The circuits themselves are always in [`examples`].
@@ -213,10 +216,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! sindr = "0.3"
+//! sindr = "0.4"
 //!
 //! # Only what you pick, here just serde:
-//! sindr = { version = "0.3", default-features = false, features = ["serde"] }
+//! sindr = { version = "0.4", default-features = false, features = ["serde"] }
 //! ```
 //!
 //! # Transient results
@@ -287,7 +290,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! sindr = "0.3"
+//! sindr = "0.4"
 //! ```
 //!
 //! (`no_run`: it reads `amp.cir`, which doesn't exist where doctests run.)
@@ -403,7 +406,7 @@ pub use transient::{
 pub use validation::validate_circuit;
 pub use waveform::Waveform;
 
-/// This crate's version, as in its `Cargo.toml`, such as `"0.3.2"`. Record it
+/// This crate's version, as in its `Cargo.toml`, such as `"0.4.0"`. Record it
 /// next to saved results, so a rerun can tell a change in the design from a
 /// change in the engine. [`devices::VERSION`] is the device crate's.
 ///

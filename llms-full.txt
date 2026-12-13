@@ -20,6 +20,7 @@ A circuit simulator you embed in Rust: build a circuit as a typed value, solve i
 - **Pure Rust, no C.** No `unsafe` in any crate (each has `#![forbid(unsafe_code)]`), no libngspice to install, no global state: run as many simulations in parallel threads as you like.
 - **Builds for WebAssembly.** `wasm32-unknown-unknown` with every feature on, so the same engine runs in a web app.
 - **Answers design questions.** `check_ratings` says whether each part stays inside its absolute maximum ratings, self-heating flags thermal runaway, and `check_specs` turns `.meas`-style measurements into pass/fail with margins.
+- **Parts and modules from files.** Describe a part or a board in TOML, with its pins, parameters, ratings and limits, and place it by name with [`sindr::library`](./sindr/README.md#parts-and-modules-from-files).
 - **Real parts as primitives.** 39 element types: the usual R, L, C, sources and semiconductors, plus LEDs, zeners, linear and switching regulators, op-amps, comparators, relays, fuses, switches, potentiometers, thermistors, photoresistors, transformers, batteries, crystals, ferrite beads, DC motors, MCU pins and logic gates.
 - **Checked against ngspice.** Every analysis ngspice also runs, except `.tf`, has golden cases solved by both (below).
 
@@ -27,7 +28,7 @@ A circuit simulator you embed in Rust: build a circuit as a typed value, solve i
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
 How much current does a red LED draw from 5 V through 220 Ω?
@@ -68,7 +69,7 @@ fn main() -> Result<(), sindr::SimError> {
 }
 ```
 
-More in [`sindr/examples/`](./sindr/examples): RC transient, BJT amplifier, Bode plot, DC sweep, a SPICE deck.
+More in [`sindr/examples/`](./sindr/examples): RC transient, BJT amplifier, Bode plot, DC sweep, parts from files, a SPICE deck.
 
 ### Crates
 
@@ -165,7 +166,7 @@ A SPICE3 netlist parser ships inside `sindr` as the `spice` feature, on by defau
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
 ```rust,ignore
@@ -224,13 +225,13 @@ Device physics (BJT, MOSFET, diode models) live in the companion crate [`sindr-d
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
-Every feature is on by default: `serde`, `schemars` (JSON Schema), `spice` (netlist parsing and export), `examples` (the named example circuits) and `parallel` (Monte Carlo and corners across threads, serial on wasm). To keep only some, turn the defaults off and list them:
+Every feature is on by default: `serde`, `schemars` (JSON Schema), `spice` (netlist parsing and export), `library` (part and module files), `examples` (the named example circuits) and `parallel` (Monte Carlo and corners across threads, serial on wasm). To keep only some, turn the defaults off and list them:
 
 ```toml
-sindr = { version = "0.3", default-features = false, features = ["serde", "spice"] }
+sindr = { version = "0.4", default-features = false, features = ["serde", "spice"] }
 ```
 
 Parsing a SPICE netlist:
@@ -728,6 +729,39 @@ The simulator ignores `Part` data, except `Part::thermal`, which heats the part'
 
 **Variants.** A block can hold more than one implementation of the same ports, such as an ideal supply and the real regulator circuit. The block's own body is one variant, named by `Block::base_variant` (`"base"` when unset). `Block::variants` holds the others as `Variant { ports, components, instances, parts }`. An instance picks one with `Instance::with_variant("detailed")`, or gets `Block::default_variant`. The picked body is flattened under the same instance path, so `X1.out` reads back whichever one runs. A variant whose ports differ from the block's, in name or order, is `DesignError::VariantPorts` naming the block. An unknown variant is `DesignError::UnknownVariant`. SPICE export writes the block's own body as `.subckt name` and each variant as `.subckt name_<variant>`, and each `X` line names the one its instance picked.
 
+### Parts and modules from files
+
+A part (a real component) or a module (a board of parts) is a block described in a TOML file: its pins, what an instance may set, its ratings, and what it is made of.
+
+```toml
+format = "1.0"
+
+[part]                    # or [module]
+name = "R-0603"
+pins = ["1", "2"]
+ratings = { power = 0.1 }
+
+[params]
+r = { default = 10e3, min = 1e-3, unit = "ohm" }
+
+[[body]]
+type = "resistor"
+id = "R"
+nodes = ["1", "2"]
+resistance = "{r}"        # worked out for each instance
+```
+
+```rust,ignore
+use sindr::{check_ratings, design::Instance, library::Library, solve_op};
+
+let mut library = Library::new();
+library.load_dir("parts")?;                       // every .toml under it
+circuit.place(&library, Instance::new("R1", "R-0603", ["in", "out"]).with_param("r", 220.0))?;
+let report = check_ratings(&circuit, &solve_op(&circuit)?)?;
+```
+
+`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. The file format is in the `sindr::library` docs; `cargo run --example part_library` is a worked example.
+
 ### Reading results
 
 `solve_circuit` returns `Result<SimulationResult, SimError>`. Read it by name:
@@ -884,7 +918,7 @@ let hit = sim.run_until(10.0, &[Event::crosses("int0", 2.5, Edge::Rising)])?;
 
 #### Which engine produced a result
 
-`sindr::VERSION` (and `sindr::devices::VERSION`) is the crate's version as a string, such as `"0.3.2"`. Store it with saved results, so a rerun can tell a change in the design from a change in the engine.
+`sindr::VERSION` (and `sindr::devices::VERSION`) is the crate's version as a string, such as `"0.4.0"`. Store it with saved results, so a rerun can tell a change in the design from a change in the engine.
 
 ### AC analysis
 
@@ -1491,7 +1525,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-sindr-devices = "0.3"
+sindr-devices = "0.4"
 ```
 
 Two-terminal companions return `(g_eq, i_eq)`: the linearised conductance (S)
@@ -1603,7 +1637,7 @@ assert!(r_85c < 10_000.0 && r_dim > 1_000.0);
 
 ```toml
 # Without serde or JSON Schema:
-sindr-devices = { version = "0.3", default-features = false }
+sindr-devices = { version = "0.4", default-features = false }
 ```
 
 
@@ -1649,7 +1683,7 @@ These are gaps a SPICE user would reasonably expect. They are plausible addition
 
 - **SPICE netlist import: partial.** The `spice` feature (`sindr::spice`, on by default) parses a practical subset of SPICE3f5 decks — R, L, C, V, I, D, Q, M, J, B (behavioural, with the `VALUE` form of E/G and the `POLY` form of E/G/F/H), X, linear E/G/F/H, K (two coupled inductors; no three-winding coupling), plus `.subckt`, `.global`, `.model`, `.tran`, `.dc`, `.ac`, `.tf`, `.sens`, `.noise`, `.pz`, `.meas`, `.four`, `.op`, `.ic`, `.nodeset`, `.options`, `.param`, `.include`, `.lib` — into a `Circuit`. `.control` … `.endc` blocks, ngspice's scripts, are skipped (one left without `.endc` is refused in strict mode), and nothing after the deck's `.end` is read. `.options` reads `RELTOL`, `VNTOL`, `TRTOL` and `ITL1`; any other option is rejected in strict mode and ignored with a warning in lenient mode. V and I lines take `[DC] v`, `AC [mag [phase]]` and a `PULSE`/`SIN`/`PWL` waveform in any order; `ParsedNetlist::ac_config` drives `.ac` from the one V line with an `AC` spec, so a deck with an `AC` spec on an I line or on several sources needs its `AcConfig` set by hand (AC analysis drives a single voltage source). Full SPICE3 coverage and the `TABLE`/`LAPLACE` forms of E/G/F/H are **not** implemented. `.param` and `{…}` values take arithmetic, `^`, the B-source functions plus `int` and `nint`, comparisons, `&&`, `||`, `!` and `?:`, as ngspice does; `.param`'s `pwr(x, y)` is |x|^y there, as in ngspice, where a B source's keeps x's sign. No `agauss`, `gauss` or `ternary_fcn`. Where ngspice gives a value that isn't the mathematical one, sindr keeps the mathematical one: `{(-2)^3}` is −8 (ngspice's `.param` gives 8, the power of |base|), a B source's `(-2)^0.5` is an error (ngspice gives 0), and `limit(x, lo, hi)` clamps x (ngspice 47's doesn't). B sources and `.param` have `atan2`, `u` and `uramp`, which ngspice's `.param` doesn't, and B sources have `int`, which ngspice's don't. `.model` cards are read only for what sindr's models have: `IS`, `N`, `RS`, `CJO`, `VJ`, `M`, `FC`, `TT`, `BV`, `IBV`, `KF`, `AF`, `EG`, `XTI` on diodes and `IS`, `BF`, `BR`, `NF`, `NR`, `VAF`, `KF`, `AF`, `EG`, `XTI` on BJTs. `EG` and `XTI` set how `IS` follows temperature, as SPICE's `IS(T)`; `TNOM` is read only at 27 °C, the temperature sindr's values are at. Temperature moves `IS` and the thermal voltage only: `VJ`, `CJO` and `BF` (`XTB`) stay at their 27 °C values. Anything else (BJT junction capacitance, Gummel–Poon high-injection terms) is rejected in strict mode and ignored with a warning in lenient mode. Vendor model libraries that rely on BSIM / Gummel-Poon model cards remain unreachable.
 - **SPICE netlist export: partial.** `sindr::spice::to_netlist` writes R, L, C, V, I, D, Q, M, J, B, E, G, F, H and transformers (as L–L–K), plus exact equivalents for switches, fuses, potentiometers, photoresistors, thermistors, LEDs and Schottky diodes, and crystals, ferrite beads, SPDT switches, digital pins, logic gates and DC motors as the parts they're solved as. A MOSFET with flicker noise, IGBT, zener, op-amp, comparator, relay, photodiode, varactor, regulator, switching regulator, battery and a saturating inductor or transformer have no export, and neither does a BJT away from 27 °C or with parasitic capacitances; a diode, LED or Schottky away from 27 °C is written with `temp=` on its D line. No analysis cards or `AC` specs are written. An ideal PULSE edge or zero width is written as a trillionth of the waveform's longest time, since SPICE reads a 0 there as TSTEP or TSTOP. A blue LED's IS (2.7e-29) is below the 1e-28 ngspice clamps a diode's IS to, so its deck solves about 3 % off in ngspice. sindr's parser reads every line it writes back.
-- **Hierarchy: definitions with evaluated values only.** `Circuit` has blocks (each with optional variants of its body, which an instance picks), instances, global nets and part data, and the `spice` parser keeps `.subckt` structure. Blocks hold evaluated values, not parameter expressions, so a subckt whose instances bind different `.param`s becomes one block per distinct body (`name`, `name_2`, …). Reference designators are per block definition, with no per-instance annotation.
+- **Hierarchy: parameters on blocks, not from `.subckt`.** `Circuit` has blocks (each with optional variants of its body, which an instance picks), instances, global nets and part data, and the `spice` parser keeps `.subckt` structure. A block built in Rust or loaded from a part file has parameters, evaluated per instance (`Block::params`). The `spice` parser doesn't make them: it evaluates a `.subckt`'s `.param`s, so one whose instances bind different values becomes one block per distinct body (`name`, `name_2`, …). Export goes the other way: a design with parameters is written flat, each instance with its own values. A flattened copy (`Circuit::flatten`) doesn't say which nets a part's pins were on, so `check_ratings` reports its pin voltage limits unverified: check the design itself. Reference designators are per block definition, with no per-instance annotation.
 - **Model cards: Shockley and Ebers–Moll subsets only.** `Diode` and `Bjt` take a `DiodeModel` / `BjtModel` (which a SPICE `.model` card fills in), but there are no BSIM / Gummel-Poon / VBIC / HICUM models, MOSFET and JFET take level-1 `NMOS`/`PMOS` and `NJF`/`PJF` cards (a JFET's `VTO`, `BETA` and gate capacitances `CGS`, `CGD`, `PB`, `M`, `FC`), and the other devices take only their Rust parameter structs. A manufacturer card matches sindr's behaviour only when it uses no parameters beyond those. A diode's charge sits across its terminals in transient, at the junction voltage the diode current sets across RS; the drop the charging current itself makes across RS is left out, which matters only for large RS. AC is exact (RS in series with the junction). CJO and VJ don't scale with temperature, and the reverse leakage between 0 and breakdown is Shockley's `−IS` rather than ngspice's cubic. The BJT's Early effect (`VAF`) is `ic·(1 + vce/VAF)`, not SPICE's Gummel–Poon base charge, and `VAR` isn't modelled. A MOSFET with its body forward-biased (in sindr, only in reverse mode, with `GAMMA` > 0) gets AC and noise from the exact slope of its threshold; ngspice's mos1load takes gmbs as gm·γ/(2·sarg), which isn't that slope, so ngspice's AC there differs (11 % in `tests/golden/ac_mosfet_reverse_body`), and sindr's is the derivative of the DC curve.
 - **Behavioural sources are expressions, not a device language.** `CircuitElement::Behavioural` (SPICE's `B`) is one voltage or current set by an expression of node voltages, branch currents and time. There is no Verilog-A, no internal state or charge (`ddt`, `idt`), and no XSPICE code models; a new device with its own state means writing a Rust companion model. Steps and comparisons in an expression have zero slope, so a hard switch can stall Newton where a smooth one (`tanh`) converges. An expression has no device limiting (SPICE's `pnjlim`): an exponential written as a `B` source is reached by halving steps that overflow and then source stepping, so it takes more iterations than the built-in diode, and an expression's value is good to the solver's `reltol` rather than to rounding.
 
@@ -5196,6 +5230,13 @@ pub struct WorstRating {
     pub part: String,
     /// Which rating.
     pub rating: RatingKind,
+    /// For a part's pin limit, what it was measured on, as
+    /// [`RatingCheck::on`](crate::RatingCheck::on).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub on: Option<String>,
     /// The limit; `None` when the part doesn't set it.
     pub limit: Option<f64>,
     /// The worst value over every run; `None` when sindr can't measure it.
@@ -5285,7 +5326,8 @@ where
  { … }
 
 /// Runs `analysis` over `sampling`'s runs and checks every part against
-/// its [`Ratings`](crate::Ratings) in each, as [`check_ratings`]: each
+/// its [`Ratings`](crate::Ratings) in each, as
+/// [`check_ratings`](crate::check_ratings): each
 /// part and rating at its worst over all of them, with the run, the
 /// tolerance values and (for a transient) the time behind it.
 ///
@@ -6063,7 +6105,9 @@ each instance.
 Flattening names things the way the SPICE parser always has: elements
 and local nets get the instance path joined with `.` (`x1.x2.r1`,
 `x1.mid`), ports become the caller's net, and ground and globals are
-never prefixed.
+never prefixed. A port named like ground or a global is that net, as in
+SPICE, unless the block is a part ([`Block::part`]): a part's `GND` pin
+is the pin, whatever the circuit calls its ground.
 
 ```
 use sindr::{Block, Circuit, CircuitElement, Instance};
@@ -6668,8 +6712,9 @@ pub struct Limit {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub min: Option<f64>,
-    /// The highest it may go, if limited. A current is limited both ways:
-    /// its size, into or out of the pin.
+    /// The highest it may go, if limited. A current with no `min` is
+    /// limited both ways: its size, into or out of the pin. With one, both
+    /// bounds are signed, and positive is into the pin.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -10726,6 +10771,7 @@ hierarchy is [`SimError::Design`].
 | Solver options (`.options`, `.nodeset`) | [`Solver`], [`SolverOptions`] | Tolerances, iteration budget, gmin and source stepping, and a nodeset seeding Newton for every analysis's bias point. The free functions use the defaults |
 | Self-heating | [`solve_op`], [`solve_circuit`], [`solve_transient`], [`dc_sweep()`] | A part with [`Thermal`] data heats by its dissipation; DC iterates to a balance, transient carries a thermal RC. The small-signal analyses linearise at the heated bias point. Results in `junction_temperatures`; no balance is [`SimError::ThermalRunaway`] |
 | Monte Carlo and corners | [`variation::monte_carlo`], [`variation::corners`] | Any analysis repeated with parts drawn within their tolerances (uniform or Gaussian, seeded) or at every low/high corner; each [`measure::Measurement`] per run, with mean, standard deviation, min, max and yield; specs and ratings at their worst run, with the condition behind it ([`variation::ratings_over`]) |
+| Parts and modules (feature `library`) | [`library::Library`], [`Circuit::place`] | Components and boards read from TOML files: pins, parameters with ranges, variants (a vendor `.subckt` by reference among them), ratings, pin limits and a thermal path. Placed as an [`Instance`], checked by [`check_ratings`] whatever is inside |
 | Ratings check | [`check_ratings`] | Each part against its absolute maximum [`Ratings`], at the operating point or every transient step. Missing ratings report unverified |
 | Measurements and specs (`.meas`) | [`check_specs`] | [`Measurement`]s (value at x, min/max/avg/RMS, crossings, delay, rise/fall, settling, −3 dB) on any result; [`Spec`] limits give pass/fail and margin |
 | Fourier (`.four`) and FFT | [`Fourier`], [`Fft`] | Harmonics and THD of a transient signal at a fundamental, as ngspice's `.four` (last period, 200-point linear resample); a windowed (Hann, Hamming, Blackman, flat-top or none) radix-2 FFT of a uniform resample, scaled to peak amplitude |
@@ -10767,8 +10813,8 @@ converges only once node voltages and every diode, LED and BJT junction
 voltage have settled. When plain Newton–Raphson fails, the DC solve retries with gmin stepping
 (1e-2 S down to 1e-12 S), then with source stepping (every source ramped
 up from zero); [`SimulationResult::convergence_aid`] says which one was
-needed. A transient step whose Newton solve fails is retried at half the
-step.
+needed. A transient step whose Newton solve fails is retried at an eighth
+of the step.
 
 #### Netlist import for editors
 
@@ -10838,6 +10884,8 @@ All on by default:
   the shape of a netlist, config or result to other tools.
 - `spice` — the SPICE3 netlist parser and writer in [`spice`] (see
   below).
+- `library` — part and module files: [`library::Library`] and
+  [`Circuit::place`].
 - `examples` — exposes [`get_examples`]: the built-in named circuits
   (voltage divider, BJT amp, RC transient, etc.) with ids and
   descriptions. The circuits themselves are always in [`examples`].
@@ -10849,10 +10897,10 @@ matrix for sindr's own benchmarks.
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 
 # Only what you pick, here just serde:
-sindr = { version = "0.3", default-features = false, features = ["serde"] }
+sindr = { version = "0.4", default-features = false, features = ["serde"] }
 ```
 
 ### Transient results
@@ -10923,7 +10971,7 @@ on by default:
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
 (`no_run`: it reads `amp.cir`, which doesn't exist where doctests run.)
@@ -11025,7 +11073,7 @@ pub use validation::validate_circuit;
 
 pub use waveform::Waveform;
 
-/// This crate's version, as in its `Cargo.toml`, such as `"0.3.2"`. Record it
+/// This crate's version, as in its `Cargo.toml`, such as `"0.4.0"`. Record it
 /// next to saved results, so a rerun can tell a change in the design from a
 /// change in the engine. [`devices::VERSION`] is the device crate's.
 ///
@@ -11201,7 +11249,8 @@ resistance = "{r}"        # read per instance when flattened
   `"{{…"`. Expressions inside arrays aren't read.
 - An element key the element doesn't have is an error, as is an unknown
   key in the file's own tables, since both are usually typos. Keys
-  starting with `x-` are kept for other tools and ignored. A file of a
+  starting with `x-` are for other tools and ignored, in any table but
+  those whose keys are names (`params`, `nets`, `fields`). A file of a
   newer minor version than [`FORMAT`] may have keys this sindr doesn't
   know; they are ignored.
 - A pin is a name, or `{ name, numbers, type }`: the datasheet's
@@ -11220,9 +11269,15 @@ resistance = "{r}"        # read per instance when flattened
   No number in a file is `nan` or `inf`.
 - Everything inside an instance is named under it (`X1.U1`), except
   the variant's `primary` element, which takes the instance's own id
-  (`Q1` for the channel, `Q1.BD` for its body diode). If one variant
-  names a primary, every variant must. A `[part]` that is one element in
-  every variant has that element as its primary without saying so.
+  (`Q1` for the channel, `Q1.BD` for its body diode). `primary` in the
+  header holds for every variant with an element of that id that doesn't
+  name its own. If one variant names a primary, every variant must, but
+  for a vendor model, whose elements the file doesn't know. A `[part]` that is one element in
+  every variant has that element as its primary without saying so. The
+  primary is the part, so `[parts.<its id>]` adds to the header's data,
+  and the tighter of two ratings holds.
+- A part's pin wins over the circuit's ground of the same name: `GND` in
+  the body is the pin, whatever net an instance puts it on.
 - A variant may carry `provenance = { source = "fitted", verified =
   "golden", note = "…" }`: see [`Provenance`].
 - A variant may be a vendor's SPICE model, by reference: `subckt = {
@@ -11412,8 +11467,16 @@ instance's id), its [`limits`](crate::Part::limits) against its pins (a
 voltage between two pins, the current into one, read through a 0 V
 sense source named `X1.~PIN`, or the whole part's dissipation), with
 [`RatingCheck::on`] naming the pins. A pin limit stands in for the
-primary's own unset rating of the same kind. A placed part whose data
-gives nothing to check is reported once, unverified.
+primary's own unset rating of the same kind. A part with no primary has
+its `power` checked on its whole dissipation and its `tj_max` on its
+junction; its other ratings name no element, so they are unverified. A
+placed part whose data gives nothing to check is reported once,
+unverified. Dissipation leaves out ideal capacitors, inductors and
+transformers, which store energy and give it back.
+
+Check the design itself, not [`Circuit::flatten`]'s copy of it: the flat
+circuit doesn't say which nets a part's pins are on, so a voltage limit
+there is unverified.
 
 A part with [`Thermal`](crate::Thermal) data also needs `tj_max`, checked
 against the junction temperature self-heating reports. Without thermal
@@ -16332,6 +16395,117 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("{:?}", miette::Report::new(e));
     }
 
+    Ok(())
+}
+```
+
+## `sindr/examples/part_library.rs`
+
+```rust
+//! Parts from files: describe a part and a module in TOML, place them with
+//! parameters, solve, and check them against their own limits.
+//!
+//! The files are inline here; `Library::load_dir` reads a directory of them.
+//!
+//! Run with: `cargo run --example part_library`
+
+use sindr::design::Instance;
+use sindr::element::{Resistor, VoltageSource};
+use sindr::library::Library;
+use sindr::{check_ratings, solve_op, Circuit, CircuitElement};
+
+/// A resistor whose value an instance sets.
+const RESISTOR: &str = r#"
+format = "1.0"
+
+[part]
+name = "R-0603"
+pins = ["1", "2"]
+ratings = { power = 0.1 }
+
+[params]
+r = { default = 10e3, min = 1e-3, unit = "ohm" }
+
+[[body]]
+type = "resistor"
+id = "R"
+nodes = ["1", "2"]
+resistance = "{r}"
+"#;
+
+/// A 3.3 V regulator board: the regulator, and a bleeder from the part above.
+const BOARD: &str = r#"
+format = "1.0"
+
+[module]
+name = "LDO-BOARD"
+pins = ["VIN", "VOUT", "GND"]
+thermal = { rth_ja = 90 }
+ratings = { tj_max = 398.15 }
+limits = [
+  { kind = "voltage", pins = ["VIN", "GND"], max = 15 },
+  { kind = "current", pin = "VOUT", max = 1.0 },
+]
+
+[params]
+vout = { default = 3.3, min = 1.8, max = 5, unit = "V" }
+
+[[body]]
+type = "voltage_regulator"
+id = "U1"
+nodes = ["VIN", "VOUT", "GND"]
+voltage = "{vout}"
+model = { dropout = 1.1, quiescent_current = 5e-3, current_limit = 1.5 }
+
+[[instances]]
+id = "R1"
+block = "R-0603"
+nodes = ["VOUT", "GND"]
+params = { r = "{vout / 1e-3}" }
+"#;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut library = Library::new();
+    library.load_str(RESISTOR)?;
+    library.load_str(BOARD)?;
+
+    // 12 V in, 10 Ω on the output.
+    let mut circuit = Circuit::new(
+        "0",
+        vec![
+            VoltageSource::dc("V1", ["vin", "0"], 12.0).into(),
+            CircuitElement::Resistor(Resistor {
+                id: "RL".into(),
+                nodes: ["out".into(), "0".into()],
+                resistance: 10.0,
+            }),
+        ],
+    );
+    let board = Instance::named(
+        "X1",
+        "LDO-BOARD",
+        [("VIN", "vin"), ("VOUT", "out"), ("GND", "0")],
+    )
+    .with_param("vout", 5.0);
+    circuit.place(&library, board)?;
+
+    let result = solve_op(&circuit)?;
+    println!("out = {:.2} V", result.voltage("out").unwrap_or(f64::NAN));
+
+    // 7 V across the regulator at 0.5 A is 3.6 W: far too hot at 90 K/W.
+    let report = check_ratings(&circuit, &result)?;
+    for check in report.for_part("X1") {
+        println!(
+            "X1 {:?} {}: {:.2} {} of {:.2}: {:?}",
+            check.rating,
+            check.on.as_deref().unwrap_or("junction"),
+            check.worst.unwrap_or(f64::NAN),
+            check.rating.unit(),
+            check.limit.unwrap_or(f64::NAN),
+            check.status,
+        );
+    }
+    assert!(!report.is_safe());
     Ok(())
 }
 ```

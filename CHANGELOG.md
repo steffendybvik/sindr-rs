@@ -32,7 +32,7 @@ transient that gets past a Newton failure in fewer steps.
 
 - **Part and module files** (the `library` feature, on by default):
   `Library::load_str` and `load_dir` read `format = "1.0"` TOML files,
-  each a part or a module, and `Library::place` puts one in a circuit.
+  each a part or a module, and `Circuit::place` puts one in a circuit.
   Unknown keys in the file's tables, `ratings`, `thermal` and `parts`
   are an error, as is a number that is `nan` or `inf`.
 - **Block parameters:** `Block::params` with defaults, ranges and `fixed`;
@@ -54,7 +54,8 @@ transient that gets past a Newton failure in fewer steps.
   inserts. A part's `thermal` path heats one junction with the net power
   entering its pins, and every element inside it runs at that
   temperature in AC, noise, `.tf`, `.pz` and `.sens` too. A placed part
-  with nothing to check reports one `Unverified` check.
+  with nothing to check reports one `Unverified` check. `ratings_over`
+  checks them in every run, with the pins in `WorstRating::on`.
 - **Vendor models by reference:** a variant's `ModelRef` names a
   `.subckt` file, its subcircuit and a pin map; the file is found through
   `Library::with_models` or `with_model_resolver` and never stored in
@@ -70,6 +71,10 @@ transient that gets past a Newton failure in fewer steps.
 
 ### Changed
 
+- Capacitors, inductors, varactors and transformers no longer heat a part:
+  they store energy and give it back.
+- `Circuit::flatten` drops the blocks of a circuit with no instances, as
+  its docs say.
 - A transient whose Newton solve fails cuts its step by 8 (not 2) and
   holds the next step, so runs with Newton rejections (flashers, Schmitt
   and ring-oscillator gates) take different steps. Runs with none take

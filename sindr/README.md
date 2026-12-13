@@ -10,13 +10,13 @@ Device physics (BJT, MOSFET, diode models) live in the companion crate [`sindr-d
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
-Every feature is on by default: `serde`, `schemars` (JSON Schema), `spice` (netlist parsing and export), `examples` (the named example circuits) and `parallel` (Monte Carlo and corners across threads, serial on wasm). To keep only some, turn the defaults off and list them:
+Every feature is on by default: `serde`, `schemars` (JSON Schema), `spice` (netlist parsing and export), `library` (part and module files), `examples` (the named example circuits) and `parallel` (Monte Carlo and corners across threads, serial on wasm). To keep only some, turn the defaults off and list them:
 
 ```toml
-sindr = { version = "0.3", default-features = false, features = ["serde", "spice"] }
+sindr = { version = "0.4", default-features = false, features = ["serde", "spice"] }
 ```
 
 Parsing a SPICE netlist:
@@ -514,6 +514,39 @@ The simulator ignores `Part` data, except `Part::thermal`, which heats the part'
 
 **Variants.** A block can hold more than one implementation of the same ports, such as an ideal supply and the real regulator circuit. The block's own body is one variant, named by `Block::base_variant` (`"base"` when unset). `Block::variants` holds the others as `Variant { ports, components, instances, parts }`. An instance picks one with `Instance::with_variant("detailed")`, or gets `Block::default_variant`. The picked body is flattened under the same instance path, so `X1.out` reads back whichever one runs. A variant whose ports differ from the block's, in name or order, is `DesignError::VariantPorts` naming the block. An unknown variant is `DesignError::UnknownVariant`. SPICE export writes the block's own body as `.subckt name` and each variant as `.subckt name_<variant>`, and each `X` line names the one its instance picked.
 
+## Parts and modules from files
+
+A part (a real component) or a module (a board of parts) is a block described in a TOML file: its pins, what an instance may set, its ratings, and what it is made of.
+
+```toml
+format = "1.0"
+
+[part]                    # or [module]
+name = "R-0603"
+pins = ["1", "2"]
+ratings = { power = 0.1 }
+
+[params]
+r = { default = 10e3, min = 1e-3, unit = "ohm" }
+
+[[body]]
+type = "resistor"
+id = "R"
+nodes = ["1", "2"]
+resistance = "{r}"        # worked out for each instance
+```
+
+```rust,ignore
+use sindr::{check_ratings, design::Instance, library::Library, solve_op};
+
+let mut library = Library::new();
+library.load_dir("parts")?;                       // every .toml under it
+circuit.place(&library, Instance::new("R1", "R-0603", ["in", "out"]).with_param("r", 220.0))?;
+let report = check_ratings(&circuit, &solve_op(&circuit)?)?;
+```
+
+`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. The file format is in the `sindr::library` docs; `cargo run --example part_library` is a worked example.
+
 ## Reading results
 
 `solve_circuit` returns `Result<SimulationResult, SimError>`. Read it by name:
@@ -670,7 +703,7 @@ let hit = sim.run_until(10.0, &[Event::crosses("int0", 2.5, Edge::Rising)])?;
 
 ### Which engine produced a result
 
-`sindr::VERSION` (and `sindr::devices::VERSION`) is the crate's version as a string, such as `"0.3.2"`. Store it with saved results, so a rerun can tell a change in the design from a change in the engine.
+`sindr::VERSION` (and `sindr::devices::VERSION`) is the crate's version as a string, such as `"0.4.0"`. Store it with saved results, so a rerun can tell a change in the design from a change in the engine.
 
 ## AC analysis
 

@@ -18,6 +18,7 @@ sindr-rs/
 │   │   ├── element/                # one file per CircuitElement variant (its struct and Device impl), plus the Device trait and its
 │   │   │                           #   stamp contexts: layout.rs, dc_stamp.rs, tran_stamp.rs, ac_stamp.rs, report.rs
 │   │   ├── design.rs               # hierarchy: Block, Instance, Part, flatten
+│   │   ├── library.rs              # part and module files: Library, Circuit::place (`library` feature)
 │   │   ├── waveform.rs             # sine, damped sine, pulse, square, triangle, PWM, PWL
 │   │   ├── composite.rs            # SPDT switch, crystal, ferrite bead, digital pin, logic gate, DC motor as networks of simpler elements
 │   │   ├── datasheet.rs            # models fitted to datasheet figures
@@ -164,7 +165,7 @@ When in doubt, run `cargo run --example list_examples` and copy the closest exis
 
 - **Don't add `unsafe`.**
 - **Don't add a new dependency without a clear need.** `nalgebra`, `faer` (sparse LU above 100 unknowns), `serde`, `thiserror` are the load-bearing ones; `winnow` + `miette` back the SPICE parser (the `spice` feature), and `schemars` the JSON Schemas; every feature but `internals` is on by default, and a caller can drop them with `default-features = false`.
-- **Don't introduce a CLI or GUI in `sindr` or `sindr-devices`** — those are explicit non-goals; propose a sibling crate instead. Schematic and PCB tools are meant to build on sindr's design model (blocks, instances, parts) from their own crates, not inside these. Heavy capabilities (like SPICE netlist parsing) go behind a feature flag with their deps marked `optional`, following the `spice` precedent. Features are on by default, so `sindr = "0.3"` gets everything; a caller keeps only some with `default-features = false`. `internals` is the exception: unstable, so off.
+- **Don't introduce a CLI or GUI in `sindr` or `sindr-devices`** — those are explicit non-goals; propose a sibling crate instead. Schematic and PCB tools are meant to build on sindr's design model (blocks, instances, parts) from their own crates, not inside these. Heavy capabilities (like SPICE netlist parsing) go behind a feature flag with their deps marked `optional`, following the `spice` precedent. Features are on by default, so `sindr = "0.4"` gets everything; a caller keeps only some with `default-features = false`. `internals` is the exception: unstable, so off.
 - **Don't implement BSIM / Gummel-Poon / VBIC** speculatively. They are large undertakings; coordinate via an issue first.
 - **Don't bypass `SimError`** with `panic!` / `unwrap()` in solver code.
 - **Don't write to `.planning/`** unless you are explicitly running a GSD command. It is workflow state, not source.

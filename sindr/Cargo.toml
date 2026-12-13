@@ -81,6 +81,10 @@ name = "run_example"
 required-features = ["examples"]
 
 [[example]]
+name = "part_library"
+required-features = ["library"]
+
+[[example]]
 name = "parse_netlist"
 required-features = ["spice"]
 
