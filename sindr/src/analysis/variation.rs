@@ -801,6 +801,8 @@ where
                 _ if check.on.as_deref().is_some_and(|on| on.ends_with(" min")) => {
                     entry.worst.is_none_or(|old| worst < old)
                 }
+                // Other pin limits are signed too: the highest is.
+                _ if check.on.is_some() => entry.worst.is_none_or(|old| worst > old),
                 _ => entry.worst.is_none_or(|old| worst.abs() > old.abs()),
             };
             if worse {
