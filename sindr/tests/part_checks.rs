@@ -348,6 +348,17 @@ id = "B1"
 nodes = ["A", "B"]
 output = "current"
 expr = "v(EN) * 0"
+[[body]]
+type = "vcvs"
+id = "E1"
+nodes = ["e", "B"]
+control_nodes = ["EN", "B"]
+gain = 0.5
+[[body]]
+type = "resistor"
+id = "RE"
+nodes = ["e", "B"]
+resistance = 1000.0
 "#,
     )
     .unwrap();
@@ -362,6 +373,9 @@ expr = "v(EN) * 0"
         if block == "M" {
             let volts = status(&r, "X1", RatingKind::Voltage, Some("EN-B"));
             assert_eq!(volts, RatingStatus::Exceeded);
+            // What only reads the open pin still reads the net it is on.
+            let e = solve_op(&c).unwrap().voltage("X1.e").unwrap();
+            assert!((e - 5.0).abs() < 1e-9);
         }
     }
 }
@@ -465,6 +479,9 @@ pins = [{ name = "A", numbers = ["1"] }]"#;
     assert_eq!(part.reference.as_deref(), Some("R7"));
     assert_eq!(part.fields["tolerance"], "1%");
     assert_eq!(part.pins.len(), 1);
+    let numbered = one(r#"[{ name = "A", numbers = ["7"] }, "B"]"#, "", rest);
+    let own = across(10.0, &numbered).flatten().unwrap();
+    assert_eq!(own.parts["U1"].pins[0].numbers, ["7"]);
     let op = solve_op(&c).unwrap();
     assert!((op.junction_temperatures["U1"] - 310.15).abs() < 1e-6);
     let r = check_ratings(&c, &op).unwrap();
