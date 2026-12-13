@@ -33,7 +33,8 @@
 //!   `"{{…"`. Expressions inside arrays aren't read.
 //! - An element key the element doesn't have is an error, as is an unknown
 //!   key in the file's own tables, since both are usually typos. Keys
-//!   starting with `x-` are kept for other tools and ignored. A file of a
+//!   starting with `x-` are for other tools and ignored, in any table but
+//!   those whose keys are names (`params`, `nets`, `fields`). A file of a
 //!   newer minor version than [`FORMAT`] may have keys this sindr doesn't
 //!   know; they are ignored.
 //! - A pin is a name, or `{ name, numbers, type }`: the datasheet's
@@ -52,9 +53,15 @@
 //!   No number in a file is `nan` or `inf`.
 //! - Everything inside an instance is named under it (`X1.U1`), except
 //!   the variant's `primary` element, which takes the instance's own id
-//!   (`Q1` for the channel, `Q1.BD` for its body diode). If one variant
-//!   names a primary, every variant must. A `[part]` that is one element in
-//!   every variant has that element as its primary without saying so.
+//!   (`Q1` for the channel, `Q1.BD` for its body diode). `primary` in the
+//!   header holds for every variant with an element of that id that doesn't
+//!   name its own. If one variant names a primary, every variant must, but
+//!   for a vendor model, whose elements the file doesn't know. A `[part]` that is one element in
+//!   every variant has that element as its primary without saying so. The
+//!   primary is the part, so `[parts.<its id>]` adds to the header's data,
+//!   and the tighter of two ratings holds.
+//! - A part's pin wins over the circuit's ground of the same name: `GND` in
+//!   the body is the pin, whatever net an instance puts it on.
 //! - A variant may carry `provenance = { source = "fitted", verified =
 //!   "golden", note = "…" }`: see [`Provenance`].
 //! - A variant may be a vendor's SPICE model, by reference: `subckt = {
@@ -371,7 +378,14 @@ impl Library {
     /// naming no parameter or with no finite value, a bad parameter
     /// declaration, a default variant that isn't one.
     pub fn load_str(&mut self, text: &str) -> Result<String, LibraryError> {
-        let file: File = toml::from_str(text).map_err(|e| LibraryError::Syntax(e.to_string()))?;
+        let syntax = |e: toml::de::Error| LibraryError::Syntax(e.to_string());
+        let mut raw: toml::Value = toml::from_str(text).map_err(syntax)?;
+        // Straight from the text when it can be, so an error gives its line.
+        let file: File = if drop_foreign_keys(&mut raw) {
+            raw.clone().try_into().map_err(syntax)?
+        } else {
+            toml::from_str(text).map_err(syntax)?
+        };
         let ours = version(FORMAT).unwrap_or((1, 0));
         let theirs =
             version(&file.format).ok_or_else(|| LibraryError::Format(file.format.clone()))?;
@@ -394,9 +408,6 @@ impl Library {
             name: name.clone(),
             reason,
         };
-        // Read again untyped to find a `nan` or `inf` wherever it is.
-        let raw: toml::Value =
-            toml::from_str(text).map_err(|e| LibraryError::Syntax(e.to_string()))?;
         if let Some(at) = non_finite(&raw, &mut Vec::new()) {
             return Err(invalid(format!("`{at}` isn't a finite number")));
         }
@@ -456,7 +467,11 @@ impl Library {
             let mut body = read_body(v.body, v.instances, v.parts, &defaults, strict)
                 .map_err(|e| invalid(format!("variant `{vname}`: {e}")))?;
             body.provenance = v.provenance;
-            body.primary = v.primary;
+            // The header's is every body's that doesn't name its own.
+            body.primary = v.primary.or_else(|| {
+                let has = |id: &String| body.components.iter().any(|c| c.id() == id);
+                header.primary.clone().filter(has)
+            });
             if let Some(m) = v.subckt {
                 let at = |e: String| invalid(format!("variant `{vname}`: {e}"));
                 if !(body.components.is_empty() && body.instances.is_empty()) {
@@ -490,6 +505,7 @@ impl Library {
                 for (id, part) in std::mem::take(&mut own.parts) {
                     body.parts.entry(id).or_insert(part);
                 }
+                body.primary = body.primary.or(own.primary.take());
                 own = body;
                 base_variant = Some(vname);
             }
@@ -682,6 +698,73 @@ impl Library {
     pub fn provenance(&self, name: &str, variant: &str) -> Option<&Provenance> {
         self.blocks.get(name)?.variant(variant)?.provenance
     }
+}
+
+/// The keys a file's nested tables may have, where an unknown one is an
+/// error: the table's path (`*` for any key or list item) and its keys.
+const NESTED_KEYS: [(&[&str], &[&str]); 6] = [
+    (
+        &["params", "*"],
+        &["default", "choices", "min", "max", "fixed", "unit"],
+    ),
+    (&["pins", "*"], &["name", "numbers", "type"]),
+    (&["limits", "*"], &["kind", "pins", "pin", "min", "max"]),
+    (
+        &["instances", "*"],
+        &["id", "block", "nodes", "nets", "variant", "params", "when"],
+    ),
+    (&["subckt"], &["file", "name", "pins"]),
+    (&["provenance"], &["source", "verified", "note"]),
+];
+
+/// Takes the keys out of `file`'s nested tables that aren't this sindr's to
+/// read: another tool's (`x-…`), and in a newer minor format any it doesn't
+/// know. `true` when there were some.
+fn drop_foreign_keys(file: &mut toml::Value) -> bool {
+    fn clean(table: &mut toml::Value, path: &[&str], known: &[&str], newer: bool) -> bool {
+        let Some((step, rest)) = path.split_first() else {
+            let Some(table) = table.as_table_mut() else {
+                return false;
+            };
+            let before = table.len();
+            table.retain(|k, _| known.contains(&k) || !(newer || k.starts_with("x-")));
+            return table.len() < before;
+        };
+        let mut found = false;
+        match table {
+            toml::Value::Table(t) => {
+                for (_, v) in t.iter_mut().filter(|(k, _)| *step == "*" || k == step) {
+                    found |= clean(v, rest, known, newer);
+                }
+            }
+            toml::Value::Array(a) if *step == "*" => {
+                for v in a {
+                    found |= clean(v, rest, known, newer);
+                }
+            }
+            _ => {}
+        }
+        found
+    }
+    let theirs = file.get("format").and_then(|f| version(f.as_str()?));
+    let newer = theirs > version(FORMAT);
+    // Each place such a table can be: the file, its header, a variant, and
+    // either's [parts].
+    let places: [&[&str]; 6] = [
+        &[],
+        &["part"],
+        &["module"],
+        &["variants", "*"],
+        &["parts", "*"],
+        &["variants", "*", "parts", "*"],
+    ];
+    let mut found = false;
+    for place in places {
+        for (path, known) in NESTED_KEYS {
+            found |= clean(file, &[place, path].concat(), known, newer);
+        }
+    }
+    found
 }
 
 fn known_keys(what: &str, extra: &BTreeMap<String, toml::Value>) -> Result<(), String> {
@@ -961,25 +1044,35 @@ impl Circuit {
         }
         let top = &needed[&instance.block];
         let picked = top.picked_variant(&instance).to_string();
-        if let Some(reason) = unread.remove(&(instance.block.clone(), picked.clone())) {
+        // Read when an earlier instance was placed is as good as read now.
+        let loaded = self
+            .blocks
+            .get(&instance.block)
+            .and_then(|b| b.variant(&picked))
+            .is_some_and(|v| !v.is_unloaded());
+        let reason = unread.remove(&(instance.block.clone(), picked.clone()));
+        if let Some(reason) = reason.filter(|_| !loaded) {
             return Err(LibraryError::Model {
                 name: instance.block.clone(),
                 variant: picked,
                 reason,
             });
         }
-        for (name, block) in needed.iter().chain(&models) {
-            if self
-                .blocks
-                .get(name)
-                .is_some_and(|existing| existing != block)
-            {
-                return Err(LibraryError::Conflict(name.clone()));
+        let mut placed: BTreeMap<String, Block> = BTreeMap::new();
+        for (name, mut block) in needed.into_iter().chain(models) {
+            if let Some(existing) = self.blocks.get(&name) {
+                // A vendor model may have been found for one and not the
+                // other: that is the same part, with the model read.
+                let mut merged = existing.clone();
+                take_models(&mut merged, &block);
+                take_models(&mut block, existing);
+                if merged != block {
+                    return Err(LibraryError::Conflict(name));
+                }
             }
+            placed.insert(name, block);
         }
-        for (name, block) in needed.into_iter().chain(models) {
-            self.blocks.entry(name).or_insert(block);
-        }
+        self.blocks.extend(placed);
         for g in globals {
             if !self.globals.contains(&g) {
                 self.globals.push(g);
@@ -1002,6 +1095,7 @@ impl Circuit {
         m: &ModelRef,
         pins: &[String],
     ) -> Result<ReadModel, String> {
+        use crate::design::SHARED_NET;
         use crate::element::Resistor;
         use crate::import::subckt::{bind_blocks, for_each_net, free_name, parse_model};
         use std::collections::BTreeSet;
@@ -1052,16 +1146,19 @@ impl Circuit {
         for_each_net(&mut top, |n| {
             used.insert(n.clone());
         });
-        let reserved = |c: &str| {
-            pins.iter().any(|p| p == c)
-                || c == self.ground_node
-                || circuit_globals.iter().any(|g| g == c)
-        };
+        let shared = |c: &str| c == self.ground_node || circuit_globals.iter().any(|g| g == c);
+        let reserved = |c: &str| pins.iter().any(|p| p == c) || shared(c);
         for net in used.clone() {
             if !map.contains_key(&net) && pins.contains(&net) {
-                let free = free_name(&net, |c| used.contains(c) || reserved(c));
-                used.insert(free.clone());
-                map.insert(net, free);
+                // Ground or a global, not a net of the model's own: still
+                // that net, though the part has a pin of the name.
+                let to = if shared(&net) {
+                    format!("{SHARED_NET}{net}")
+                } else {
+                    free_name(&net, |c| used.contains(c) || reserved(c))
+                };
+                used.insert(to.clone());
+                map.insert(net, to);
             }
         }
         for_each_net(&mut top, |n| {
@@ -1072,6 +1169,11 @@ impl Circuit {
 
         // A port with no part pin leaks to ground, as an open IC pin does.
         let mut components = top.components;
+        let ground = if pins.contains(&self.ground_node) {
+            format!("{SHARED_NET}{}", self.ground_node)
+        } else {
+            self.ground_node.clone()
+        };
         for port in unused {
             let net = map.get(&port).cloned().unwrap_or(port);
             let taken = |id: &str| components.iter().any(|c| c.id() == id);
@@ -1083,7 +1185,7 @@ impl Circuit {
             }
             components.push(CircuitElement::Resistor(Resistor {
                 id,
-                nodes: [net.into(), self.ground_node.clone().into()],
+                nodes: [net.into(), ground.clone().into()],
                 resistance: crate::import::HIGH_IMPEDANCE_OHMS,
             }));
         }
@@ -1105,6 +1207,21 @@ impl Circuit {
         _: &[String],
     ) -> Result<ReadModel, String> {
         Err("reading a vendor model needs sindr's `spice` feature".into())
+    }
+}
+
+/// Gives each vendor model `block` has only by reference the body `from`
+/// read for the same reference.
+fn take_models(block: &mut Block, from: &Block) {
+    for (name, v) in &mut block.variants {
+        let Some(read) = from.variants.get(name) else {
+            continue;
+        };
+        let unread = v.components.is_empty() && v.instances.is_empty();
+        if unread && v.model_ref.is_some() && v.model_ref == read.model_ref {
+            v.components.clone_from(&read.components);
+            v.instances.clone_from(&read.instances);
+        }
     }
 }
 

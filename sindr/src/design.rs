@@ -10,7 +10,9 @@
 //! Flattening names things the way the SPICE parser always has: elements
 //! and local nets get the instance path joined with `.` (`x1.x2.r1`,
 //! `x1.mid`), ports become the caller's net, and ground and globals are
-//! never prefixed.
+//! never prefixed. A port named like ground or a global is that net, as in
+//! SPICE, unless the block is a part ([`Block::part`]): a part's `GND` pin
+//! is the pin, whatever the circuit calls its ground.
 //!
 //! ```
 //! use sindr::{Block, Circuit, CircuitElement, Instance};
@@ -80,6 +82,10 @@ use crate::element::DigitalPin;
 
 /// Separator between instance-path segments in flattened names.
 pub const PATH_SEPARATOR: char = '.';
+
+/// Before the name of ground or a global in a part's body, where the plain
+/// name is one of the part's pins: `::GND` is the circuit's ground.
+pub(crate) const SHARED_NET: &str = "::";
 
 /// A reusable block definition: what `.subckt` is in SPICE.
 ///
@@ -804,6 +810,38 @@ pub struct Part {
     pub limits: Vec<Limit>,
 }
 
+impl Part {
+    /// Whether there is anything here to check or to heat it by.
+    pub(crate) fn is_rated(&self) -> bool {
+        !self.ratings.is_empty() || self.thermal.is_some() || !self.limits.is_empty()
+    }
+
+    /// Adds `other`, data for the same physical part: what this one sets
+    /// stays, except that the tighter of two ratings holds.
+    fn join(&mut self, other: &Part) {
+        fn or<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>) {
+            if mine.is_none() {
+                mine.clone_from(theirs);
+            }
+        }
+        or(&mut self.reference, &other.reference);
+        or(&mut self.value, &other.value);
+        or(&mut self.symbol, &other.symbol);
+        or(&mut self.footprint, &other.footprint);
+        or(&mut self.thermal, &other.thermal);
+        for (field, value) in &other.fields {
+            self.fields
+                .entry(field.clone())
+                .or_insert_with(|| value.clone());
+        }
+        if self.pins.is_empty() {
+            self.pins.clone_from(&other.pins);
+        }
+        self.limits.extend(other.limits.iter().cloned());
+        self.ratings = self.ratings.tighter(&other.ratings);
+    }
+}
+
 /// An absolute maximum on a part's pins: [`Part::limits`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
@@ -826,8 +864,9 @@ pub struct Limit {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub min: Option<f64>,
-    /// The highest it may go, if limited. A current is limited both ways:
-    /// its size, into or out of the pin.
+    /// The highest it may go, if limited. A current with no `min` is
+    /// limited both ways: its size, into or out of the pin. With one, both
+    /// bounds are signed, and positive is into the pin.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -928,13 +967,14 @@ impl LimitKind {
 
 /// A part placed in a design, as flattening leaves it for the checks:
 /// its path, its part data, the nets its pins sit on, and the sense
-/// source in series with each pin a current limit reads.
+/// source in series with each pin a current limit reads (`None` for a pin
+/// the picked variant leaves open, which carries no current).
 #[derive(Debug, Clone)]
 pub(crate) struct Placed {
     pub(crate) path: String,
     pub(crate) part: Part,
     pub(crate) nets: HashMap<String, String>,
-    pub(crate) sense: HashMap<String, String>,
+    pub(crate) sense: HashMap<String, Option<String>>,
 }
 
 /// A physical pin of a part: [`Part::pins`].
@@ -1140,6 +1180,29 @@ pub struct Ratings {
 }
 
 impl Ratings {
+    /// The lower limit of each kind, of those set.
+    fn tighter(&self, other: &Ratings) -> Ratings {
+        let low = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Ratings {
+            power: low(self.power, other.power),
+            voltage: low(self.voltage, other.voltage),
+            current: low(self.current, other.current),
+            reverse_voltage: low(self.reverse_voltage, other.reverse_voltage),
+            forward_current: low(self.forward_current, other.forward_current),
+            vce: low(self.vce, other.vce),
+            vcb: low(self.vcb, other.vcb),
+            veb: low(self.veb, other.veb),
+            ic: low(self.ic, other.ic),
+            vds: low(self.vds, other.vds),
+            vgs: low(self.vgs, other.vgs),
+            id: low(self.id, other.id),
+            tj_max: low(self.tj_max, other.tj_max),
+        }
+    }
+
     /// `true` when no limit is set.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
@@ -1356,7 +1419,10 @@ impl Circuit {
     /// mismatch, a variant whose ports differ from its block's, a recursive
     /// block, or a repeated id in one scope.
     pub fn flatten(&self) -> Result<Circuit, DesignError> {
-        Ok(self.flattened()?.into_owned())
+        let mut flat = self.flattened()?.into_owned();
+        // A circuit with no instances is borrowed as it is, blocks and all.
+        flat.blocks.clear();
+        Ok(flat)
     }
 
     /// [`flatten`](Self::flatten), borrowing `self` when it is already flat.
@@ -1407,7 +1473,8 @@ impl Circuit {
         for instance in &self.instances {
             expander.expand(instance, "", &HashMap::new(), &top)?;
         }
-        let placed = std::mem::take(&mut expander.placed);
+        let mut placed = std::mem::take(&mut expander.placed);
+        drop_idle_senses(&mut out, &mut placed);
         Ok((Cow::Owned(out), placed))
     }
 }
@@ -1548,6 +1615,7 @@ impl<'a> Expander<'a> {
         let bound_part = match &block.part {
             Some(part) => {
                 let mut part = part.clone();
+                let of_primary = body.primary.and_then(|id| body.parts.get(id));
                 for b in &block.part_bindings {
                     let bad = |reason: String| DesignError::Binding {
                         instance: path.clone(),
@@ -1566,18 +1634,30 @@ impl<'a> Expander<'a> {
                     };
                     set_field(&mut part, &b.field, value).map_err(bad)?;
                 }
+                if let Some(of_primary) = of_primary {
+                    part.join(of_primary);
+                }
                 Some(part)
             }
             None => None,
         };
-        if let Some(part) = &bound_part {
-            // The user's own entry for the instance wins, as it does in
-            // `parts`, so its limits are the ones checked and sensed.
-            let part = self.design.parts.get(&path).unwrap_or(part);
+        // An entry for the instance from outside (the user's, or a module's
+        // around it) wins, as it does in `parts`, so its limits are the
+        // ones checked and sensed.
+        let part = match self.out.parts.get(&path) {
+            Some(given) if bound_part.is_some() || given.is_rated() => Some(given.clone()),
+            _ => bound_part.clone(),
+        };
+        if let Some(part) = part {
             let outside: HashMap<String, String> = ports
                 .iter()
                 .map(|(p, n)| ((*p).to_string(), n.clone()))
                 .collect();
+            // A part's pin wins over ground or a global of the same name: its
+            // `GND` is the pin. A plain block's port doesn't, as in SPICE.
+            if block.part.is_none() {
+                ports.retain(|port, _| !self.is_shared(port));
+            }
             let mut sense = HashMap::new();
             for limit in &part.limits {
                 if let Some(reason) = limit.problem(&block.ports) {
@@ -1593,6 +1673,9 @@ impl<'a> Expander<'a> {
                     if sense.contains_key(pin) {
                         continue;
                     }
+                    let Some(bound) = ports.get_mut(pin) else {
+                        continue;
+                    };
                     let id = join(&path, &format!("~{pin}"));
                     let inside = id.clone();
                     self.out.components.push(CircuitElement::VoltageSource(
@@ -1603,16 +1686,18 @@ impl<'a> Expander<'a> {
                             waveform: None,
                         },
                     ));
-                    *ports.get_mut(pin).expect("`problem` checked it's a port") = inside;
-                    sense.insert(pin.to_string(), id);
+                    *bound = inside;
+                    sense.insert(pin.to_string(), Some(id));
                 }
             }
             self.placed.push(Placed {
                 path: path.clone(),
-                part: part.clone(),
+                part,
                 nets: outside,
                 sense,
             });
+        } else {
+            ports.retain(|port, _| !self.is_shared(port));
         }
         for binding in body.bindings {
             if !body.components.iter().any(|c| c.id() == binding.element) {
@@ -1717,13 +1802,69 @@ impl<'a> Expander<'a> {
 
     /// The flat name of `net` as seen inside the scope at `path`.
     fn net(&self, net: &str, path: &str, ports: &HashMap<&str, String>) -> String {
-        if net == self.design.ground_node || self.design.globals.iter().any(|g| g == net) {
-            return net.to_string();
+        if let Some(bound) = ports.get(net) {
+            return bound.clone();
         }
-        match ports.get(net) {
-            Some(bound) => bound.clone(),
-            None => join(path, net),
+        let shared = net.strip_prefix(SHARED_NET).unwrap_or(net);
+        if self.is_shared(shared) {
+            return shared.to_string();
         }
+        join(path, net)
+    }
+
+    /// Whether `net` is ground or a global: the same net in every scope.
+    fn is_shared(&self, net: &str) -> bool {
+        net == self.design.ground_node || self.design.globals.iter().any(|g| g == net)
+    }
+}
+
+/// Takes out the sense source of each limited pin the picked variant leaves
+/// open. Nothing else sits on its inside net, so it would float; the pin
+/// carries no current.
+fn drop_idle_senses(out: &mut Circuit, placed: &mut [Placed]) {
+    if placed.iter().all(|p| p.sense.is_empty()) {
+        return;
+    }
+    let mut uses: HashMap<String, usize> = HashMap::new();
+    for net in out.components.iter().flat_map(CircuitElement::nodes) {
+        *uses.entry(net.to_string()).or_default() += 1;
+    }
+    // Innermost first: a module's pin is open when the only thing on it was
+    // a source taken out inside. A source and its inside net share a name.
+    let mut outside: HashMap<String, String> = HashMap::new();
+    for p in placed.iter_mut().rev() {
+        for (pin, sense) in &mut p.sense {
+            if let Some(id) = sense.take_if(|id| uses.get(id.as_str()) == Some(&1)) {
+                let net = p.nets[pin].clone();
+                if let Some(n) = uses.get_mut(&net) {
+                    *n -= 1;
+                }
+                outside.insert(id, net);
+            }
+        }
+    }
+    if outside.is_empty() {
+        return;
+    }
+    out.components.retain(|c| !outside.contains_key(c.id()));
+    // What only reads the net (a control or an expression) reads the pin.
+    let settle = |net: &str| -> String {
+        let mut net = net;
+        while let Some(next) = outside.get(net) {
+            net = next;
+        }
+        net.to_string()
+    };
+    for el in &mut out.components {
+        for net in el.control_nodes_mut().into_iter().flatten() {
+            *net = settle(net.as_str()).into();
+        }
+        if let Some(expr) = el.expression_mut() {
+            expr.rename(settle, |source| source.to_string());
+        }
+    }
+    for net in placed.iter_mut().flat_map(|p| p.nets.values_mut()) {
+        *net = settle(net);
     }
 }
 
@@ -2148,7 +2289,9 @@ fn check_variants(name: &str, block: &Block) -> Result<(), DesignError> {
             Some(p) if !body.components.iter().any(|c| c.id() == p) => {
                 return Err(bad(format!("names `{p}`, which isn't an element of it")));
             }
-            None if any_primary => {
+            // A vendor's file names no primary, and whether it has been read
+            // doesn't change what the other variants need.
+            None if any_primary && body.model_ref.is_none() => {
                 return Err(bad("has no primary, though another variant has".into()));
             }
             _ => {}

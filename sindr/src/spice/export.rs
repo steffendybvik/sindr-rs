@@ -153,7 +153,11 @@ pub fn to_netlist(circuit: &Circuit, title: &str) -> Result<String, ExportError>
         |instances: &[crate::design::Instance]| instances.iter().any(|i| !i.nets.is_empty());
     let parameterised = by_name(&circuit.instances)
         || circuit.blocks.values().any(|b| {
-            !b.params.is_empty()
+            // A part's pin named like ground or a global is the pin, where a
+            // `.subckt` would read it as that net.
+            let shared = |p: &String| *p == circuit.ground_node || circuit.globals.contains(p);
+            (b.part.is_some() && b.ports.iter().any(shared))
+                || !b.params.is_empty()
                 || !b.bindings.is_empty()
                 || b.primary.is_some()
                 || by_name(&b.instances)

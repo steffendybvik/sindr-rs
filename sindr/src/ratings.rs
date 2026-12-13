@@ -41,8 +41,16 @@
 //! voltage between two pins, the current into one, read through a 0 V
 //! sense source named `X1.~PIN`, or the whole part's dissipation), with
 //! [`RatingCheck::on`] naming the pins. A pin limit stands in for the
-//! primary's own unset rating of the same kind. A placed part whose data
-//! gives nothing to check is reported once, unverified.
+//! primary's own unset rating of the same kind. A part with no primary has
+//! its `power` checked on its whole dissipation and its `tj_max` on its
+//! junction; its other ratings name no element, so they are unverified. A
+//! placed part whose data gives nothing to check is reported once,
+//! unverified. Dissipation leaves out ideal capacitors, inductors and
+//! transformers, which store energy and give it back.
+//!
+//! Check the design itself, not [`Circuit::flatten`]'s copy of it: the flat
+//! circuit doesn't say which nets a part's pins are on, so a voltage limit
+//! there is unverified.
 //!
 //! A part with [`Thermal`](crate::Thermal) data also needs `tj_max`, checked
 //! against the junction temperature self-heating reports. Without thermal
@@ -81,7 +89,7 @@
 //! ```
 //!
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::circuit::{Circuit, CircuitElement};
 use crate::design::{LimitKind, Placed, Ratings};
@@ -384,6 +392,18 @@ pub fn check_ratings(
     result: &SimulationResult,
 ) -> Result<RatingsReport, SimError> {
     let (flat, placed) = circuit.flattened_placed()?;
+    Ok(check_flat(&flat, &placed, result))
+}
+
+/// [`check_ratings`] on a flat circuit, with the parts `placed` in the
+/// design it came from.
+pub(crate) fn check_flat(
+    flat: &Circuit,
+    placed: &[Placed],
+    result: &SimulationResult,
+) -> RatingsReport {
+    let unplaced = unplaced(flat, placed);
+    let placed: Vec<&Placed> = placed.iter().chain(&unplaced).collect();
     let samples: Vec<Sample<'_>> = match &result.transient {
         Some(tran) => tran
             .timesteps
@@ -431,9 +451,52 @@ pub fn check_ratings(
             checks.push(judge(id, kind, limit, &Track::of(values, limit)));
         }
     }
-    checks.extend(port_checks(&flat, &samples));
-    checks.extend(placed_checks(&flat, &placed, &samples));
-    Ok(RatingsReport { checks })
+    checks.extend(port_checks(flat, &samples));
+    placed_checks(flat, &placed, &samples, &mut checks);
+    RatingsReport { checks }
+}
+
+/// Parts with limits or ratings in an already flat circuit that aren't an
+/// element's own. Which nets their pins were on is lost, so a voltage limit
+/// on them can't be verified, and mustn't go missing.
+fn unplaced(flat: &Circuit, placed: &[Placed]) -> Vec<Placed> {
+    let mut rated = flat.parts.iter().filter(|(_, p)| p.is_rated()).peekable();
+    if rated.peek().is_none() {
+        return Vec::new();
+    }
+    let known: HashSet<&str> = placed.iter().map(|p| p.path.as_str()).collect();
+    let ids: HashSet<&str> = flat.components.iter().map(CircuitElement::id).collect();
+    rated
+        .filter(|(path, _)| !known.contains(path.as_str()))
+        .filter(|(path, part)| {
+            let has_element = ids.contains(path.as_str());
+            !(has_element && part.limits.is_empty()) && ids.iter().any(|id| is_in(id, path))
+        })
+        .map(|(path, part)| {
+            let sense = part
+                .limits
+                .iter()
+                .filter(|l| l.kind == LimitKind::Current)
+                .filter_map(|l| {
+                    let pin = l.pins.first()?;
+                    let id = format!("{path}.~{pin}");
+                    ids.contains(id.as_str()).then(|| (pin.clone(), Some(id)))
+                })
+                .collect();
+            Placed {
+                path: path.clone(),
+                part: part.clone(),
+                nets: HashMap::new(),
+                sense,
+            }
+        })
+        .collect()
+}
+
+/// Whether the element `id` is the part at `path`, or inside it.
+fn is_in(id: &str, path: &str) -> bool {
+    id.strip_prefix(path)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// Each digital-pin port's current: the larger of the sums its pins source
@@ -472,7 +535,7 @@ fn port_checks(flat: &Circuit, samples: &[Sample<'_>]) -> Vec<RatingCheck> {
 }
 
 /// Whether a part placed at `id` has a pin limit of `kind`'s sort.
-fn covered(placed: &[Placed], id: &str, kind: RatingKind) -> bool {
+fn covered(placed: &[&Placed], id: &str, kind: RatingKind) -> bool {
     placed.iter().filter(|p| p.path == id).any(|p| {
         p.part.limits.iter().any(|l| {
             matches!(
@@ -485,25 +548,35 @@ fn covered(placed: &[Placed], id: &str, kind: RatingKind) -> bool {
     })
 }
 
-/// Each placed part's own checks: its pin limits, its junction against
-/// `tj_max` when its thermal path heats the whole part, and an unverified
-/// check for a part whose data gives nothing to check, so a part is never
-/// silently left out.
-fn placed_checks(flat: &Circuit, placed: &[Placed], samples: &[Sample<'_>]) -> Vec<RatingCheck> {
-    let mut checks = Vec::new();
+/// Adds each placed part's own checks to its elements': its pin limits, its
+/// ratings when no element carries its id, and an unverified check for a
+/// part whose data gives nothing to check, so a part is never silently
+/// left out.
+fn placed_checks(
+    flat: &Circuit,
+    placed: &[&Placed],
+    samples: &[Sample<'_>],
+    checks: &mut Vec<RatingCheck>,
+) {
+    let checked: HashSet<String> = checks.iter().map(|c| c.part.clone()).collect();
     for p in placed {
+        let before = checks.len();
         // A part whose primary carries its id is checked as that element.
         let has_element = flat.components.iter().any(|e| e.id() == p.path);
         let members: Vec<&str> = flat
             .components
             .iter()
+            .filter(|e| is_in(e.id(), &p.path) && !crate::thermal::stores_energy(e))
             .map(CircuitElement::id)
-            .filter(|id| {
-                id.strip_prefix(p.path.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-                    && !p.sense.values().any(|s| s == id)
-            })
+            .filter(|id| !p.sense.values().flatten().any(|s| s == id))
             .collect();
+        // Signed, so what an internal source passes on isn't counted.
+        let dissipation = |sample: &Sample<'_>| -> f64 {
+            members
+                .iter()
+                .filter_map(|id| sample.ports.get(id).map(|r| r.power))
+                .sum()
+        };
         let volts = |sample: &Sample<'_>, net: &str| -> Option<f64> {
             match sample.voltages.get(net) {
                 Some(&v) => Some(v),
@@ -514,29 +587,24 @@ fn placed_checks(flat: &Circuit, placed: &[Placed], samples: &[Sample<'_>]) -> V
         for limit in &p.part.limits {
             let (rating, on) = match limit.kind {
                 LimitKind::Voltage => (RatingKind::Voltage, limit.pins.join("-")),
-                LimitKind::Current => (RatingKind::Current, limit.pins[0].clone()),
+                LimitKind::Current => (RatingKind::Current, limit.pins.join("-")),
                 LimitKind::Power => (RatingKind::Power, "part".to_string()),
             };
             let value = |sample: &Sample<'_>| -> Option<f64> {
                 match limit.kind {
                     LimitKind::Voltage => {
-                        let a = volts(sample, &p.nets[&limit.pins[0]])?;
-                        let b = volts(sample, &p.nets[&limit.pins[1]])?;
-                        Some(a - b)
+                        let at = |i: usize| volts(sample, p.nets.get(limit.pins.get(i)?)?);
+                        Some(at(0)? - at(1)?)
                     }
                     LimitKind::Current => {
-                        let sense = p.sense.get(&limit.pins[0])?;
-                        sample
-                            .ports
-                            .get(sense.as_str())
-                            .map(|r| r.current_through.abs())
+                        // Into the pin is positive. An open pin has no source.
+                        let i = match p.sense.get(limit.pins.first()?)? {
+                            Some(sense) => sample.ports.get(sense.as_str())?.current_through,
+                            None => 0.0,
+                        };
+                        Some(if limit.min.is_some() { i } else { i.abs() })
                     }
-                    _ => Some(
-                        members
-                            .iter()
-                            .filter_map(|id| sample.ports.get(id).map(|r| r.power))
-                            .sum(),
-                    ),
+                    LimitKind::Power => Some(dissipation(sample)),
                 }
             };
             let label = |suffix: &str| {
@@ -565,25 +633,27 @@ fn placed_checks(flat: &Circuit, placed: &[Placed], samples: &[Sample<'_>]) -> V
             }
         }
         let heated = p.part.thermal.is_some();
-        if heated && !has_element {
-            let limit = p.part.ratings.tj_max;
+        for kind in RatingKind::ALL.into_iter().filter(|_| !has_element) {
+            let limit = kind.limit(&p.part.ratings);
+            if limit.is_none() && !(heated && kind == RatingKind::Tj) {
+                continue;
+            }
+            // Its power and junction are the whole part's. Any other rating
+            // needs the one element it is about.
             let values = samples.iter().filter_map(|s| {
-                s.junction_temperatures
-                    .get(p.path.as_str())
-                    .map(|&t| (s.time, t))
+                let value = match kind {
+                    RatingKind::Tj => crate::thermal::junction_of(s.junction_temperatures, &p.path),
+                    RatingKind::Power => Some(dissipation(s)),
+                    _ => None,
+                };
+                value.filter(|v| v.is_finite()).map(|v| (s.time, v))
             });
-            checks.push(judge(
-                &p.path,
-                RatingKind::Tj,
-                limit,
-                &Track::of(values, limit),
-            ));
+            checks.push(judge(&p.path, kind, limit, &Track::of(values, limit)));
         }
-        if !has_element && !heated && p.part.limits.is_empty() {
+        if checks.len() == before && !checked.contains(&p.path) {
             checks.push(judge(&p.path, RatingKind::Power, None, &Track::default()));
         }
     }
-    checks
 }
 
 /// A rating's value over the samples: its worst, and when and for how long

@@ -39,6 +39,7 @@ const MAX_ITERATIONS: usize = 1000;
 /// placed part or module), under the part's id.
 struct Entry {
     indices: Vec<usize>,
+    /// The ones whose power is heat: all but what [`stores_energy`].
     members: Vec<String>,
     id: String,
     rth: f64,
@@ -70,6 +71,18 @@ pub(crate) fn temperature_mut(element: &mut CircuitElement) -> Option<&mut f64> 
         | CircuitElement::Thermistor(Thermistor { temperature, .. }) => Some(temperature),
         _ => None,
     }
+}
+
+/// Whether `element` is ideal storage: the power into it comes back out, so
+/// none of it is heat.
+pub(crate) fn stores_energy(element: &CircuitElement) -> bool {
+    matches!(
+        element,
+        CircuitElement::Capacitor(_)
+            | CircuitElement::Inductor(_)
+            | CircuitElement::Varactor(_)
+            | CircuitElement::Transformer(_)
+    )
 }
 
 fn positive(id: &str, what: &str, value: f64) -> Result<f64, SimError> {
@@ -131,7 +144,9 @@ impl Heated {
     ) -> Result<Entry, SimError> {
         let members: Vec<String> = indices
             .iter()
-            .map(|&i| circuit.components[i].id().to_string())
+            .map(|&i| &circuit.components[i])
+            .filter(|e| !stores_energy(e))
+            .map(|e| e.id().to_string())
             .collect();
         let feeds_back = indices
             .iter()
