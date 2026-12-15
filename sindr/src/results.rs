@@ -256,6 +256,7 @@ pub struct TransientStats {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Default))]
 #[non_exhaustive]
 pub struct SimulationResult {
     /// Voltage at every node (V), keyed by node name. Includes the ground

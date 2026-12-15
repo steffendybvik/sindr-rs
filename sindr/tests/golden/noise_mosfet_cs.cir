@@ -1,0 +1,10 @@
+noise: NMOS common-source, level 1, AC-coupled gate (channel thermal noise)
+VDD vdd 0 12
+VIN in 0 0
+CIN in g 1u
+RG1 vdd g 300k
+RG2 g 0 100k
+RD vdd d 4.7k
+M1 d g 0 0 nfet
+.model nfet NMOS(LEVEL=1 KP=200u VTO=1.5 LAMBDA=0.01)
+.end

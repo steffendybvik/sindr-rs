@@ -145,6 +145,34 @@ pub enum ExportError {
 /// ```
 ///
 pub fn to_netlist(circuit: &Circuit, title: &str) -> Result<String, ExportError> {
+    // Block parameters are evaluated per instance, so a `.subckt` holds no
+    // one set of values: write the flat circuit, with each instance's own,
+    // less the elements its `when` leaves out.
+    // So are instances that bind nets by pin name, and blocks with a
+    // primary element (a `.subckt` would name it `X1.R`, not `X1`).
+    let by_name =
+        |instances: &[crate::design::Instance]| instances.iter().any(|i| !i.nets.is_empty());
+    let parameterised = by_name(&circuit.instances)
+        || circuit.blocks.values().any(|b| {
+            // A part's pin named like ground or a global is the pin, where a
+            // `.subckt` would read it as that net.
+            let shared = |p: &String| *p == circuit.ground_node || circuit.globals.contains(p);
+            (b.part.is_some() && b.ports.iter().any(shared))
+                || !b.params.is_empty()
+                || !b.bindings.is_empty()
+                || !b.when.is_empty()
+                || b.primary.is_some()
+                || by_name(&b.instances)
+                || b.variants.values().any(|v| {
+                    !v.bindings.is_empty()
+                        || !v.when.is_empty()
+                        || v.primary.is_some()
+                        || by_name(&v.instances)
+                })
+        });
+    if parameterised {
+        return to_netlist(&circuit.flatten()?, title);
+    }
     circuit.flattened()?;
     let mut deck = Deck::new(&circuit.ground_node, &circuit.blocks);
     let mut lines = Vec::new();

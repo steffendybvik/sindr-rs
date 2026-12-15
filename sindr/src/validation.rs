@@ -62,7 +62,13 @@ pub(crate) fn check_sweep_points(what: ConfigKind, name: &str, n: usize) -> Resu
 /// current of an element that isn't in the circuit or has no branch current.
 pub fn validate_circuit(circuit: &Circuit) -> Result<(), SimError> {
     let flat = circuit.flattened()?;
-    let circuit: &Circuit = &flat;
+    validate_topology(&flat)?;
+    validate_values(&flat)
+}
+
+/// Checks 1 to 4 of [`validate_circuit`] on flat `circuit`: what only its
+/// ids and wiring decide.
+pub(crate) fn validate_topology(circuit: &Circuit) -> Result<(), SimError> {
     // ------------------------------------------------------------------
     // Check 1: Ground node exists
     // ------------------------------------------------------------------
@@ -145,6 +151,12 @@ pub fn validate_circuit(circuit: &Circuit) -> Result<(), SimError> {
         }
     }
 
+    Ok(())
+}
+
+/// Checks 5 to 7 of [`validate_circuit`] on flat `circuit`: device values,
+/// and what behavioural and controlled sources read.
+pub(crate) fn validate_values(circuit: &Circuit) -> Result<(), SimError> {
     // ------------------------------------------------------------------
     // Check 5: Device values the models can't take
     // ------------------------------------------------------------------

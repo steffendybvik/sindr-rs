@@ -1,6 +1,6 @@
 //! MNA solve cost against circuit size, dense and sparse: a resistor ladder
 //! and an RC mesh at 10 to 10 000 nodes, closely spaced around the
-//! crossover. `DENSE_MAX` in `src/mna.rs` comes
+//! crossover. `DENSE_MAX` in `src/engine/mna.rs` comes
 //! from where the two cross.
 //!
 //!     cargo bench -p sindr --features internals --bench mna_solve

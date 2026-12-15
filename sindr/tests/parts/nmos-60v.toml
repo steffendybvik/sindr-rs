@@ -1,0 +1,29 @@
+# A made-up 60 V N-channel MOSFET with its body diode: two elements, so it
+# names its primary, the channel, in every variant.
+format = "1.0"
+
+[part]
+name = "NMOS-60V"
+pins = [{ name = "S", numbers = ["1"] }, { name = "G", numbers = ["2"] }, { name = "D", numbers = ["3"] }]
+ratings = { vds = 60, vgs = 20, id = 0.2, power = 0.4 }
+default_variant = "fitted"
+
+[variants.fitted]
+primary = "M"
+[[variants.fitted.body]]
+type = "mosfet"
+id = "M"
+nodes = ["D", "G", "S"]
+kind = "nmos"
+[[variants.fitted.body]]
+type = "diode"
+id = "BD"
+nodes = ["S", "D"]
+
+[variants.channel_only]
+primary = "M"
+[[variants.channel_only.body]]
+type = "mosfet"
+id = "M"
+nodes = ["D", "G", "S"]
+kind = "nmos"

@@ -116,7 +116,14 @@ impl Device for Diode {
         let params = device_params::diode(self.model.as_ref(), self.temperature);
         let charge = device_params::diode_charge(self.model.as_ref());
         let flicker = self.model.filter(|m| m.kf > 0.0).map(|m| (m.kf, m.af));
-        n.junction(&self.id, [a, b], &params, charge.as_ref(), flicker);
+        n.junction(
+            &self.id,
+            [a, b],
+            self.temperature,
+            &params,
+            charge.as_ref(),
+            flicker,
+        );
     }
 
     fn needed_ratings(&self) -> &'static [RatingKind] {

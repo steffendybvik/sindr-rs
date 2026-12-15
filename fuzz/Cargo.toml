@@ -36,3 +36,10 @@ path = "fuzz_targets/import.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "library"
+path = "fuzz_targets/library.rs"
+test = false
+doc = false
+bench = false

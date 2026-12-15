@@ -10,13 +10,13 @@ Device physics (BJT, MOSFET, diode models) live in the companion crate [`sindr-d
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
-Every feature is on by default: `serde`, `schemars` (JSON Schema), `spice` (netlist parsing and export), `examples` (the named example circuits) and `parallel` (Monte Carlo and corners across threads, serial on wasm). To keep only some, turn the defaults off and list them:
+Every feature is on by default: `serde`, `schemars` (JSON Schema), `spice` (netlist parsing and export), `library` (part and module files), `examples` (the named example circuits) and `parallel` (Monte Carlo and corners across threads, serial on wasm). To keep only some, turn the defaults off and list them:
 
 ```toml
-sindr = { version = "0.3", default-features = false, features = ["serde", "spice"] }
+sindr = { version = "0.4", default-features = false, features = ["serde", "spice"] }
 ```
 
 Parsing a SPICE netlist:
@@ -514,6 +514,39 @@ The simulator ignores `Part` data, except `Part::thermal`, which heats the part'
 
 **Variants.** A block can hold more than one implementation of the same ports, such as an ideal supply and the real regulator circuit. The block's own body is one variant, named by `Block::base_variant` (`"base"` when unset). `Block::variants` holds the others as `Variant { ports, components, instances, parts }`. An instance picks one with `Instance::with_variant("detailed")`, or gets `Block::default_variant`. The picked body is flattened under the same instance path, so `X1.out` reads back whichever one runs. A variant whose ports differ from the block's, in name or order, is `DesignError::VariantPorts` naming the block. An unknown variant is `DesignError::UnknownVariant`. SPICE export writes the block's own body as `.subckt name` and each variant as `.subckt name_<variant>`, and each `X` line names the one its instance picked.
 
+## Parts and modules from files
+
+A part (a real component) or a module (a board of parts) is a block described in a TOML file: its pins, what an instance may set, its ratings, and what it is made of.
+
+```toml
+format = "1.0"
+
+[part]                    # or [module]
+name = "R-0603"
+pins = ["1", "2"]
+ratings = { power = 0.1 }
+
+[params]
+r = { default = 10e3, min = 1e-3, unit = "ohm" }
+
+[[body]]
+type = "resistor"
+id = "R"
+nodes = ["1", "2"]
+resistance = "{r}"        # worked out for each instance
+```
+
+```rust,ignore
+use sindr::{check_ratings, design::Instance, library::Library, solve_op};
+
+let mut library = Library::new();
+library.load_dir("parts")?;                       // every .toml under it
+circuit.place(&library, Instance::new("R1", "R-0603", ["in", "out"]).with_param("r", 220.0))?;
+let report = check_ratings(&circuit, &solve_op(&circuit)?)?;
+```
+
+`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. The file format is in the `sindr::library` docs; `cargo run --example part_library` is a worked example.
+
 ## Reading results
 
 `solve_circuit` returns `Result<SimulationResult, SimError>`. Read it by name:
@@ -670,7 +703,7 @@ let hit = sim.run_until(10.0, &[Event::crosses("int0", 2.5, Edge::Rising)])?;
 
 ### Which engine produced a result
 
-`sindr::VERSION` (and `sindr::devices::VERSION`) is the crate's version as a string, such as `"0.3.2"`. Store it with saved results, so a rerun can tell a change in the design from a change in the engine.
+`sindr::VERSION` (and `sindr::devices::VERSION`) is the crate's version as a string, such as `"0.4.0"`. Store it with saved results, so a rerun can tell a change in the design from a change in the engine.
 
 ## AC analysis
 
@@ -769,7 +802,7 @@ for (source, total) in noise.sources.iter().zip(&noise.source_totals) {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Each point has the output and input-referred densities (`output_density()`, `input_density()`, per √Hz) and each source's contribution. The totals integrate over the band as ngspice does. Noise is at 27 °C, except a thermistor's, which is at its own temperature. Sources, controlled sources, op-amps, comparators, regulators, switches, fuses and IGBTs are noiseless; a diode's shot and flicker noise sit behind its series resistance, which adds its own thermal noise, as in ngspice.
+Each point has the output and input-referred densities (`output_density()`, `input_density()`, per √Hz) and each source's contribution. The totals integrate over the band as ngspice does. Thermal noise is at each part's own temperature, as in ngspice: a diode's RS at the diode's `temperature` (its junction temperature when self-heated), a thermistor at its own. Resistors, MOSFETs and JFETs, whose models carry no temperature, are at 27 °C. Sources, controlled sources, op-amps, comparators, regulators, switches, fuses and IGBTs are noiseless; a diode's shot and flicker noise sit behind its series resistance, which adds its own thermal noise, as in ngspice.
 
 ## Pole-zero
 
@@ -952,6 +985,8 @@ for c in report.exceeded() {
 assert!(report.is_safe()); // false while anything is exceeded *or* unverified
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+In a transient each check also says when the value first went over the limit (`first_exceeded`) and for how long in all (`exceeded_for`), both interpolated between steps: a part over its rating only while a capacitor charges reports that window, and one switched on with nothing to limit it is over from the edge to the end of the run.
 
 Each component kind has ratings it needs, checked whether set or not; a missing one is `RatingStatus::Unverified`, never a pass:
 
@@ -1161,7 +1196,7 @@ A definition the solver refuses carries its cause as fields, so match on the var
 | Reactive elements (C, L, Varactor, Transformer, parasitic caps, a diode whose model sets `cjo` or `tt`) or waveform sources | Transient (Gear-2 by default) |
 | Both reactive and nonlinear (a varactor is both) | Transient with per-step Newton-Raphson |
 
-The transient solver steps up to `tstep` (or `tmax`, if smaller), shortens a step where the local truncation error would exceed SPICE's default tolerances (RELTOL 1e-3, VNTOL 1 µV, TRTOL 7), and lands exactly on every corner of a source waveform. A step whose Newton-Raphson solve fails is halved and retried. One that fails even at a millionth of `tstep` is a regenerative edge with nothing to slow it (a multivibrator's or Schmitt trigger's, transistors without junction capacitance): the node voltages jump while the capacitors hold theirs, and the stepper follows the jump by pseudo-transient continuation, then restarts the integration after it. `stats.jumped_steps` counts those.
+The transient solver steps up to `tstep` (or `tmax`, if smaller), shortens a step where the local truncation error would exceed SPICE's default tolerances (RELTOL 1e-3, VNTOL 1 µV, TRTOL 7), and lands exactly on every corner of a source waveform. A step whose Newton-Raphson solve fails is cut to an eighth and retried, as in SPICE, and the step after it doesn't grow. One that fails even at a millionth of `tstep` is a regenerative edge with nothing to slow it (a multivibrator's or Schmitt trigger's, transistors without junction capacitance): the node voltages jump while the capacitors hold theirs, and the stepper follows the jump by pseudo-transient continuation, then restarts the integration after it. `stats.jumped_steps` counts those.
 
 ## Performance
 
@@ -1173,7 +1208,7 @@ Medians from `cargo bench -p sindr --bench transient --bench newton` on an Apple
 | DC, cascaded BJT common-emitter stages (devices) | 0.15 ms | 1.4 ms | 14 ms |
 | Transient, RC ladder over 200 steps (stages) | 0.74 ms | 6.6 ms | 66 ms |
 
-A 50 Hz half-wave rectifier with a filter cap over five cycles (5 000 steps) takes 8 ms. A transient session a microcontroller drives for 10 s, writing a pin and reading the filtered output every millisecond (10 000 updates, 130 000 steps at a 100 µs `tstep`), takes 80 ms. The cascaded BJT row grows about linearly: the shared supply rail is substituted out before the sparse factorisation, so it doesn't fill the LU in. `benches/mna_solve.rs` has the raw dense and sparse solve times up to 10 000 nodes (`--features internals`).
+A 50 Hz half-wave rectifier with a filter cap over five cycles (5 000 steps) takes 8 ms. A transient session a microcontroller drives for 10 s, writing a pin and reading the filtered output every millisecond (10 000 updates, 130 000 steps at a 100 µs `tstep`), takes 80 ms. Behind a live editor that resends the whole circuit on each edit, an `OpSession` re-solves the 100-part diode chain after one resistor changes in 78 µs against 154 µs cold (`op_resolve` in `benches/analyses.rs`): it keeps the node map when the wiring is the same, checks only the values, and starts Newton from the last answer. The cascaded BJT row grows about linearly: the shared supply rail is substituted out before the sparse factorisation, so it doesn't fill the LU in. `benches/mna_solve.rs` has the raw dense and sparse solve times up to 10 000 nodes (`--features internals`).
 
 Pull requests run these benchmarks against their base on the same runner, and CI fails if any case is more than 25 % slower.
 
@@ -1184,6 +1219,8 @@ The same solves built for `wasm32-unknown-unknown` (release) take 1.3–1.8× as
 | Case | Native | Chrome 157 | Ratio | Node 24 | Ratio |
 |---|---:|---:|---:|---:|---:|
 | Operating point, 50 resistors and 50 diodes | 0.30 ms | 0.55 ms | 1.8× | 0.54 ms | 1.8× |
+| Same, one resistor changed, cold `solve_op` | 0.33 ms | — | — | 0.62 ms | 1.9× |
+| Same, one resistor changed, `OpSession` | 0.09 ms | — | — | 0.16 ms | 1.8× |
 | Transient, the rectifier over 5 000 steps | 5.3 ms | 8.5 ms | 1.6× | 9.5 ms | 1.8× |
 | AC, 100 RC stages at 100 frequencies | 5.1 ms | 6.4 ms | 1.3× | 6.4 ms | 1.3× |
 | Transient session, a pin written every 1 ms for 10 s (130 000 steps) | 73 ms | — | — | 134 ms | 1.8× |
@@ -1207,7 +1244,25 @@ With the default `serde` feature, `Circuit` and `SimulationResult` (and all nest
 }
 ```
 
-Fields with defaults (`bf`, `temperature`, `k`, `coil_resistance`, an SPDT switch's `position`, `v_pos`, `v_neg`, `parasitic_caps`) can be omitted from JSON and will take their defaults. A potentiometer's `position` is required.
+In JSON an element needs only its `id`, its terminals, its `kind` where it has one, and the values that define it: a resistance, a capacitance, a source's value, a gain, a regulator's set voltage, a transformer's `l1` and `l2`, a behavioural source's `output` and `expr`, and the `params` of a battery, crystal, ferrite bead or DC motor. Everything else takes a default that describes a typical part, documented on each field:
+
+| Field | Default |
+|---|---|
+| a junction device's `temperature` | 300.15 K (27 °C) |
+| a MOSFET's `params` | by `kind`: `MosfetParams::default()` for NMOS, `default_pmos()` for PMOS (`Mosfet::new` does the same in Rust) |
+| a JFET's `idss`, `vp` | 10 mA, −2 V (its sign follows `kind`) |
+| a BJT's `bf` | 100 |
+| a Zener's `vz` | 5.1 V |
+| an LED's `color` | `"red"` |
+| a switch's or pushbutton's `closed` | open |
+| a potentiometer's `position` | 0.5, mid-travel |
+| an SPDT switch's `position` | `A`, common to `nodes[1]` |
+| a photoresistor's `light_level` | 0.5, room light |
+| a relay's `coil_resistance`, `pickup_voltage` | 500 Ω, 9 V (a 12 V relay) |
+| a battery's `state_of_charge` | 1 (full) |
+| an op-amp's or comparator's rails | `v_pos`, `v_neg` as documented on each |
+| a transformer's `k` | 0.999 |
+| optional models, parasitics, waveforms | none |
 
 ### JSON Schema
 

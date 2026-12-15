@@ -27,7 +27,9 @@ pub struct Relay {
     /// Coil resistance (Ω). Default 500.
     #[cfg_attr(feature = "serde", serde(default = "default_relay_coil_resistance"))]
     pub coil_resistance: f64,
-    /// Coil voltage magnitude at which the contact closes (V).
+    /// Coil voltage magnitude at which the contact closes (V). Default 9,
+    /// 75 % of 12 V: with the default coil, a typical 12 V relay.
+    #[cfg_attr(feature = "serde", serde(default = "default_relay_pickup_voltage"))]
     pub pickup_voltage: f64,
     /// Coil inductance in Henry, in series with `coil_resistance` in
     /// transient. 0.0 = purely resistive coil.
@@ -169,4 +171,9 @@ pub(crate) fn relay_contact_resistance_at(
     } else {
         SWITCH_R_OPEN
     }
+}
+
+#[cfg(feature = "serde")]
+fn default_relay_pickup_voltage() -> f64 {
+    9.0
 }

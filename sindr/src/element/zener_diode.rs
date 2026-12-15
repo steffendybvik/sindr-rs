@@ -29,7 +29,9 @@ pub struct ZenerDiode {
     pub id: String,
     /// Terminals `[anode, cathode]`.
     pub nodes: [NodeId; 2],
-    /// Reverse breakdown (Zener) voltage (V).
+    /// Reverse breakdown (Zener) voltage (V). Default 5.1, a common
+    /// small-signal Zener.
+    #[cfg_attr(feature = "serde", serde(default = "default_zener_vz"))]
     pub vz: f64,
     /// Junction temperature (K), positive and finite. Default 300.15 K.
     /// Sets IS (SPICE temperature scaling) and the thermal voltage kT/q.
@@ -84,4 +86,9 @@ impl Device for ZenerDiode {
             "sindr's breakdown clamp isn't SPICE's BV/IBV breakdown",
         ))
     }
+}
+
+#[cfg(feature = "serde")]
+fn default_zener_vz() -> f64 {
+    5.1
 }
