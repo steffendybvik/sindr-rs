@@ -1,5 +1,5 @@
 # A made-up chip resistor: one model, one parameter.
-format = "1.0"
+format = "0.1"
 
 [part]
 name = "R-0603"

@@ -148,10 +148,13 @@ pub fn to_netlist(circuit: &Circuit, title: &str) -> Result<String, ExportError>
     // Block parameters are evaluated per instance, so a `.subckt` holds no
     // one set of values: write the flat circuit, with each instance's own,
     // less the elements its `when` leaves out.
-    // So are instances that bind nets by pin name, and blocks with a
+    // So are instances that bind nets by pin name or leave a pin open, and blocks with a
     // primary element (a `.subckt` would name it `X1.R`, not `X1`).
-    let by_name =
-        |instances: &[crate::design::Instance]| instances.iter().any(|i| !i.nets.is_empty());
+    let by_name = |instances: &[crate::design::Instance]| {
+        instances
+            .iter()
+            .any(|i| !i.nets.is_empty() || i.nodes.iter().any(|n| n == crate::OPEN_PIN))
+    };
     let parameterised = by_name(&circuit.instances)
         || circuit.blocks.values().any(|b| {
             // A part's pin named like ground or a global is the pin, where a

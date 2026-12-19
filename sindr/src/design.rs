@@ -87,18 +87,15 @@ pub const PATH_SEPARATOR: char = '.';
 /// name is one of the part's pins: `::GND` is the circuit's ground.
 pub(crate) const SHARED_NET: &str = "::";
 
-/// What [`Instance::nets`] binds a pin to that is left open: a net of its
-/// own, tied to ground through a pin's leakage when the part uses it.
+/// What an [`Instance`] binds a pin to that is left open: a net of its own,
+/// tied to ground through a pin's leakage (1 GΩ) when the part uses it. In
+/// [`Instance::nodes`] it is this only for a part ([`Block::part`]).
 pub const OPEN_PIN: &str = "~";
 
-/// How the leakage resistor of an open pin ends its id: `U1.~GPIO1~open`.
-const LEAK_SUFFIX: &str = "~open";
-
-/// Whether the element `id` is an open pin's leakage, which flattening adds
-/// and no part rates.
-pub(crate) fn is_leak(id: &str) -> bool {
-    id.ends_with(LEAK_SUFFIX)
-}
+/// An open pin's leakage to ground (S), 1 GΩ: far above a circuit's own
+/// resistances, and far below the 1 TΩ a capacitor is at DC, so an open pin
+/// behind one sits at ground.
+const OPEN_PIN_LEAKAGE: f64 = 1e-9;
 
 /// A reusable block definition: what `.subckt` is in SPICE.
 ///
@@ -534,7 +531,9 @@ impl Instance {
             block: self.block.clone(),
             reason,
         };
-        if self.nets.is_empty() {
+        // Nothing bound at all is by name when every pin may be left out.
+        let all_open = self.nodes.is_empty() && block.ports.iter().all(|p| block.is_no_connect(p));
+        if self.nets.is_empty() && !all_open {
             if block.ports.len() != self.nodes.len() {
                 return Err(DesignError::PortCount {
                     instance: path.to_string(),
@@ -1530,7 +1529,7 @@ impl Circuit {
         let mut placed = std::mem::take(&mut expander.placed);
         let open = std::mem::take(&mut expander.open);
         drop_idle_senses(&mut out, &mut placed);
-        tie_open_pins(&mut out, &open);
+        tie_open_pins(&mut out, &mut placed, &open);
         Ok((Cow::Owned(out), placed))
     }
 }
@@ -1669,8 +1668,10 @@ impl<'a> Expander<'a> {
             .iter()
             .zip(bound)
             .map(|(port, net)| {
-                // By position `~` is a net's name, as any other is.
-                let net = if net == OPEN_PIN && instance.nodes.is_empty() {
+                // A plain block is a `.subckt`, where `~` by position is a
+                // net's name, as any other is.
+                let may_open = instance.nodes.is_empty() || block.part.is_some();
+                let net = if net == OPEN_PIN && may_open {
                     self.open.push((path.clone(), port.clone()));
                     join(&path, port)
                 } else {
@@ -1944,10 +1945,14 @@ fn drop_idle_senses(out: &mut Circuit, placed: &mut [Placed]) {
     }
 }
 
-/// Ties each open pin something inside its part sits on or reads to ground
-/// through a pin's leakage, so it has a voltage, as an open IC pin does. A
-/// pin nothing uses needs none.
-fn tie_open_pins(out: &mut Circuit, open: &[(String, String)]) {
+/// Ties each open pin its part uses to ground through a pin's leakage, so it
+/// has a voltage. One nothing is on is at ground, for the limits that name it.
+///
+/// The leakage is a conductance reading its own voltage, not a [`Resistor`]:
+/// it is no part to rate, makes no noise, and sets no time constant.
+///
+/// [`Resistor`]: crate::element::Resistor
+fn tie_open_pins(out: &mut Circuit, placed: &mut [Placed], open: &[(String, String)]) {
     if open.is_empty() {
         return;
     }
@@ -1956,15 +1961,24 @@ fn tie_open_pins(out: &mut Circuit, open: &[(String, String)]) {
         .iter()
         .flat_map(|c| c.all_nodes().into_iter().map(ToString::to_string))
         .collect();
+    let ground = out.ground_node.clone();
     for (path, port) in open {
         let net = join(path, port);
         if used.contains(&net) {
+            let ends = [net.into(), ground.clone().into()];
             out.components
-                .push(CircuitElement::Resistor(crate::element::Resistor {
-                    id: join(path, &format!("~{port}{LEAK_SUFFIX}")),
-                    nodes: [net.into(), out.ground_node.clone().into()],
-                    resistance: crate::import::HIGH_IMPEDANCE_OHMS,
+                .push(CircuitElement::Vccs(crate::element::Vccs {
+                    id: join(path, &format!("~{port}~open")),
+                    nodes: ends.clone(),
+                    control_nodes: ends,
+                    gm: OPEN_PIN_LEAKAGE,
                 }));
+        } else {
+            for pin in placed.iter_mut().flat_map(|p| p.nets.values_mut()) {
+                if *pin == net {
+                    pin.clone_from(&ground);
+                }
+            }
         }
     }
 }

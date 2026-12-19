@@ -760,7 +760,7 @@ circuit.place(&library, Instance::new("R1", "R-0603", ["in", "out"]).with_param(
 let report = check_ratings(&circuit, &solve_op(&circuit)?)?;
 ```
 
-`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. In `Instance::named`, a pin left open is `"~"`. The file format is in the `sindr::library` docs. It is experimental, so a later release may change it; `cargo run --example part_library` is a worked example.
+`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. A pin left open is `"~"`. The file format is in the `sindr::library` docs. It is experimental, so a later release may change it; `cargo run --example part_library` is a worked example.
 
 ### Reading results
 
@@ -6173,8 +6173,9 @@ assert_eq!(circuit.flatten().unwrap().components[0].id(), "X1.Rs");
 /// Separator between instance-path segments in flattened names.
 pub const PATH_SEPARATOR: char = '.';
 
-/// What [`Instance::nets`] binds a pin to that is left open: a net of its
-/// own, tied to ground through a pin's leakage when the part uses it.
+/// What an [`Instance`] binds a pin to that is left open: a net of its own,
+/// tied to ground through a pin's leakage (1 GΩ) when the part uses it. In
+/// [`Instance::nodes`] it is this only for a part ([`Block::part`]).
 pub const OPEN_PIN: &str = "~";
 
 /// A reusable block definition: what `.subckt` is in SPICE.
@@ -11268,8 +11269,8 @@ resistance = "{r}"        # read per instance when flattened
   numbers that carry it (a tab is a second number on its pin) and its
   electrical type ([`PinKind`](crate::design::PinKind)). The names are
   the block's ports. An instance in a module binds nets by position
-  (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`). By
-  name, a pin left open is `"~"` (`GPIO1 = "~"`), and one of type
+  (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`). A
+  pin left open is `"~"` (`GPIO1 = "~"`); by name, one of type
   `no_connect` may be left out.
 - `limits` are absolute maximums on the part's pins, as an IC's
   datasheet writes them: `{ kind = "voltage", pins = ["VCC", "GND"], max

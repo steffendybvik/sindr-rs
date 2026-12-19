@@ -429,9 +429,6 @@ pub(crate) fn check_flat(
     let mut own = 0;
     for element in &flat.components {
         let id = element.id();
-        if crate::design::is_leak(id) {
-            continue;
-        }
         let part = flat.parts.get(id);
         own += usize::from(part.is_some_and(|p| p.is_rated() && p.limits.is_empty()));
         let ratings = part.map_or(&none, |p| &p.ratings);

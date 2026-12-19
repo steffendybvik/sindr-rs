@@ -1,5 +1,5 @@
 # A made-up small-signal switching diode with two models.
-format = "1.0"
+format = "0.1"
 
 [part]
 name = "D-SS-100V"
