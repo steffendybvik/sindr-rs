@@ -20,6 +20,8 @@ pub struct Pushbutton {
     /// Terminals `[a, b]`.
     pub nodes: [NodeId; 2],
     /// When true the button conducts (pressed); when false it is open.
+    /// Default open (not pressed).
+    #[cfg_attr(feature = "serde", serde(default))]
     pub closed: bool,
 }
 

@@ -32,7 +32,8 @@ pub struct Battery {
     pub nodes: [NodeId; 2],
     /// The cell's equivalent circuit.
     pub params: sindr_devices::battery::BatteryParams,
-    /// State of charge at the start, 0 (empty) to 1 (full).
+    /// State of charge at the start, 0 (empty) to 1 (full). Default 1.
+    #[cfg_attr(feature = "serde", serde(default = "full_charge"))]
     pub state_of_charge: f64,
 }
 
@@ -148,4 +149,9 @@ impl Device for Battery {
             "a battery's state of charge has no SPICE3 primitive",
         ))
     }
+}
+
+#[cfg(feature = "serde")]
+fn full_charge() -> f64 {
+    1.0
 }

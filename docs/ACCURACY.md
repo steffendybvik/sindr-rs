@@ -68,11 +68,16 @@ largest deviation over every quantity and point the case checks;
 | `cv_1n4148` | Diode charge (AC) | 2e-4 | 1e-3 |
 | `cv_1n5819` | Diode charge (AC) | 2e-6 | 1e-3 |
 | `noise_bjt_ce` | Noise | 7e-7 | 1e-5 |
+| `noise_bjt_flicker` | Noise | 8e-7 | 1e-5 |
+| `noise_diode_hot` | Noise | 5e-7 | 1e-5 |
 | `noise_diode_rs` | Noise | 7e-7 | 1e-5 |
 | `noise_diode_total` | Noise | 1e-6 | 1e-5 |
+| `noise_jfet_cs` | Noise | 3e-6 | 1e-5 |
+| `noise_mosfet_cs` | Noise | 4e-7 | 1e-5 |
 | `noise_partial_decade` | Noise | 2e-7 | 1e-6 |
 | `noise_rc_lowpass` | Noise | 2e-7 | 1e-6 |
 | `noise_rc_total` | Noise | 2e-7 | 1e-4 |
+| `noise_rlc_highq` | Noise | 2e-7 | 1e-5 |
 | `pz_ladder_cur` | Pole-zero | 9e-10 | 1e-8 |
 | `pz_rlc_vol` | Pole-zero | 1e-9 | 1e-8 |
 | `tran_behavioural` | Transient | 0.022 % FS | 0.1 % FS |

@@ -13,9 +13,9 @@ use sindr::import::{
 use sindr::noise::{solve_noise, NoiseConfig};
 use sindr::variation::{ratings_over, MonteCarloConfig, Parameter, Sampling, Tolerance};
 use sindr::{
-    check_ratings, dc_sweep, solve_circuit, solve_sensitivity, solve_tf, temperature_sweep,
-    BjtKind, Block, Circuit, CircuitElement, Instance, Part, Ratings, SensConfig, TfConfig,
-    TfOutput,
+    check_ratings, dc_sweep, solve_circuit, solve_op, solve_sensitivity, solve_tf,
+    temperature_sweep, BjtKind, Block, Circuit, CircuitElement, Instance, OpSession, Part, Ratings,
+    SensConfig, TfConfig, TfOutput,
 };
 use sindr::{DcSweepAxis, TempSweepConfig};
 
@@ -203,6 +203,26 @@ fn bench(c: &mut Criterion) {
             b.iter(|| netlist.to_circuit_with(&bench, &options).unwrap())
         });
     }
+    group.finish();
+
+    // A 100-part board re-solved after one resistor changes, as a live
+    // editor sends it: cold, and in an OpSession that keeps the wiring and
+    // starts Newton from the last answer.
+    let mut group = c.benchmark_group("op_resolve/100_parts");
+    let mut board = diode_chain(33);
+    let mut nudge = move |high: &mut bool| {
+        *high = !*high;
+        if let CircuitElement::Resistor(r) = &mut board.components[1] {
+            r.resistance = if *high { 1.2e3 } else { 1e3 };
+        }
+        board.clone()
+    };
+    let mut high = false;
+    group.bench_function("cold", |b| b.iter(|| solve_op(&nudge(&mut high)).unwrap()));
+    let mut op = OpSession::new();
+    group.bench_function("session", |b| {
+        b.iter(|| op.solve(&nudge(&mut high)).unwrap())
+    });
     group.finish();
 
     let mut group = c.benchmark_group("ac/points");

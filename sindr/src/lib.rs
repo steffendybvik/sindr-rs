@@ -76,6 +76,7 @@
 //! |---|---|---|
 //! | Operating point (linear or nonlinear DC) | [`solve_op`], [`solve_circuit`] | Newton–Raphson for nonlinear devices. [`solve_op`] is SPICE's `.op` (C open, L shorted, sources at t = 0); [`solve_circuit`] runs a transient when the circuit has C, L or waveforms |
 //! | Transient | [`solve_transient`] | Gear-2 (default), trapezoidal or backward Euler ([`IntegrationMethod`]), steps up to the [`TransientConfig`]'s `tstep`, shortened by truncation-error control and landing on waveform breakpoints. [`solve_circuit`] also takes this path when the circuit has C, L or waveform sources, choosing 5 τ and τ/50 itself. [`solve_transient_with_progress`] calls a hook after each step, which can stop the run with [`Flow::Stop`] |
+//! | Operating-point session | [`OpSession`] | [`solve_op`] re-solved as a circuit's values change, for a live editor: the same wiring keeps its node map and starts Newton–Raphson from the last answer (2–4× faster on a 100-part board); a changed wiring is solved cold |
 //! | Transient session | [`TransientSession`] | A transient held open between calls, its stepping modelled on FMI 3.0 co-simulation (not an FMI implementation): `advance_to` a time, `set_source` and `set_param` there, and `run_until` an [`Event`] (a node crossing a level). For a circuit paired with firmware, a user or a changing environment |
 //! | AC small-signal | [`ac_analysis::solve_ac`] | Needs an [`ac_analysis::AcConfig`]. [`solve_circuit`] **never** runs AC |
 //! | Transfer function (`.tf`) | [`solve_tf`] | DC small-signal gain, input and output resistance at the operating point. Input: a voltage or current source; output: a node voltage or a voltage source's current ([`TfOutput`]) |
@@ -89,6 +90,7 @@
 //! | Solver options (`.options`, `.nodeset`) | [`Solver`], [`SolverOptions`] | Tolerances, iteration budget, gmin and source stepping, and a nodeset seeding Newton for every analysis's bias point. The free functions use the defaults |
 //! | Self-heating | [`solve_op`], [`solve_circuit`], [`solve_transient`], [`dc_sweep()`] | A part with [`Thermal`] data heats by its dissipation; DC iterates to a balance, transient carries a thermal RC. The small-signal analyses linearise at the heated bias point. Results in `junction_temperatures`; no balance is [`SimError::ThermalRunaway`] |
 //! | Monte Carlo and corners | [`variation::monte_carlo`], [`variation::corners`] | Any analysis repeated with parts drawn within their tolerances (uniform or Gaussian, seeded) or at every low/high corner; each [`measure::Measurement`] per run, with mean, standard deviation, min, max and yield; specs and ratings at their worst run, with the condition behind it ([`variation::ratings_over`]) |
+//! | Parts and modules (feature `library`) | [`library::Library`], [`Circuit::place`] | Components and boards read from TOML files: pins, parameters with ranges, variants (a vendor `.subckt` by reference among them), ratings, pin limits and a thermal path. Placed as an [`Instance`], checked by [`check_ratings`] whatever is inside |
 //! | Ratings check | [`check_ratings`] | Each part against its absolute maximum [`Ratings`], at the operating point or every transient step. Missing ratings report unverified |
 //! | Measurements and specs (`.meas`) | [`check_specs`] | [`Measurement`]s (value at x, min/max/avg/RMS, crossings, delay, rise/fall, settling, −3 dB) on any result; [`Spec`] limits give pass/fail and margin |
 //! | Fourier (`.four`) and FFT | [`Fourier`], [`Fft`] | Harmonics and THD of a transient signal at a fundamental, as ngspice's `.four` (last period, 200-point linear resample); a windowed (Hann, Hamming, Blackman, flat-top or none) radix-2 FFT of a uniform resample, scaled to peak amplitude |
@@ -130,8 +132,8 @@
 //! voltage have settled. When plain Newton–Raphson fails, the DC solve retries with gmin stepping
 //! (1e-2 S down to 1e-12 S), then with source stepping (every source ramped
 //! up from zero); [`SimulationResult::convergence_aid`] says which one was
-//! needed. A transient step whose Newton solve fails is retried at half the
-//! step.
+//! needed. A transient step whose Newton solve fails is retried at an eighth
+//! of the step.
 //!
 //! ## Netlist import for editors
 //!
@@ -201,6 +203,8 @@
 //!   the shape of a netlist, config or result to other tools.
 //! - `spice` — the SPICE3 netlist parser and writer in [`spice`] (see
 //!   below).
+//! - `library` — part and module files: [`library::Library`] and
+//!   [`Circuit::place`].
 //! - `examples` — exposes [`get_examples`]: the built-in named circuits
 //!   (voltage divider, BJT amp, RC transient, etc.) with ids and
 //!   descriptions. The circuits themselves are always in [`examples`].
@@ -212,10 +216,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! sindr = "0.3"
+//! sindr = "0.4"
 //!
 //! # Only what you pick, here just serde:
-//! sindr = { version = "0.3", default-features = false, features = ["serde"] }
+//! sindr = { version = "0.4", default-features = false, features = ["serde"] }
 //! ```
 //!
 //! # Transient results
@@ -286,7 +290,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! sindr = "0.3"
+//! sindr = "0.4"
 //! ```
 //!
 //! (`no_run`: it reads `amp.cir`, which doesn't exist where doctests run.)
@@ -320,57 +324,47 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod examples;
+#[cfg(feature = "library")]
+#[cfg_attr(docsrs, doc(cfg(feature = "library")))]
+pub mod library;
 #[cfg(feature = "examples")]
 #[cfg_attr(docsrs, doc(cfg(feature = "examples")))]
 pub use examples::{get_examples, ExampleCircuit};
 
-pub mod ac_analysis;
-mod battery_state;
-pub mod circuit;
-mod composite;
-mod csv;
-pub mod datasheet;
-pub mod dc_sweep;
-pub mod design;
-mod device_params;
-pub mod element;
-pub mod error;
-pub mod fourier;
-pub mod handle;
-pub mod import;
-mod integration;
-pub mod loop_gain;
-pub mod measure;
+mod analysis;
+mod engine;
+
+pub use analysis::{
+    ac_analysis, dc_sweep, fourier, loop_gain, measure, noise, op_session, pole_zero, sensitivity,
+    session, solver, temp_sweep, transfer_function, variation,
+};
 // The matrix type is public only for sindr's own `mna_solve` bench, behind
 // the unstable `internals` feature.
-pub mod expression;
 #[cfg(feature = "internals")]
 #[doc(hidden)]
-pub mod mna;
+pub use engine::mna;
 #[cfg(not(feature = "internals"))]
-mod mna;
-mod newton_raphson;
-mod node_map;
-pub mod noise;
-mod op_amp;
-pub mod pole_zero;
+use engine::mna;
+use engine::{
+    battery_state, device_params, integration, newton_raphson, node_map, op_amp, stamp, thermal,
+    transient,
+};
+
+pub mod circuit;
+mod composite;
+pub mod datasheet;
+pub mod design;
+pub mod element;
+pub mod error;
+pub mod expression;
+pub mod handle;
+pub mod import;
 pub mod ratings;
 pub mod results;
-pub mod sensitivity;
-pub mod session;
-pub mod solver;
 #[cfg(feature = "spice")]
 #[cfg_attr(docsrs, doc(cfg(feature = "spice")))]
 pub mod spice;
-mod stamp;
-#[cfg(test)]
-mod stamp_jacobian_tests;
-pub mod temp_sweep;
-mod thermal;
-pub mod transfer_function;
-mod transient;
 pub mod validation;
-pub mod variation;
 pub mod waveform;
 
 pub use ac_analysis::{solve_ac, AcConfig, AcPoint, AcResult, FrequencySpacing};
@@ -379,13 +373,18 @@ pub use circuit::{
     FerriteBeadParams, OpAmpModel, SpdtPosition,
 };
 pub use dc_sweep::{dc_sweep, dc_sweep_nested, DcSweepAxis, DcSweepResult, NestedDcSweepResult};
-pub use design::{Block, DesignError, Instance, Part, Ratings, Thermal, Variant, VariantRef};
+pub use design::{
+    Binding, Block, BlockParam, DesignError, Instance, Limit, LimitKind, ModelRef, ModelSource,
+    ParamValue, Part, Pin, PinKind, Provenance, Ratings, Thermal, Variant, VariantRef,
+    Verification, OPEN_PIN,
+};
 pub use error::{ConfigKind, SimError, SolvePoint};
 pub use fourier::{Fft, Fourier, FourierResult, Harmonic, Spectrum, SpectrumBin, Window};
 pub use handle::{CircuitBuilder, ComponentId, NodeId};
 pub use loop_gain::{solve_loop_gain, LoopGainConfig, LoopGainPoint, LoopGainResult};
 pub use measure::{check_specs, Measure, Measurement, Spec, SpecReport};
 pub use noise::{solve_noise, NoiseConfig, NoiseResult};
+pub use op_session::OpSession;
 pub use pole_zero::{solve_pz, PzConfig, PzFind, PzResult, PzTransfer};
 pub use ratings::{check_ratings, RatingCheck, RatingKind, RatingStatus, RatingsReport};
 pub use results::{
@@ -407,7 +406,7 @@ pub use transient::{
 pub use validation::validate_circuit;
 pub use waveform::Waveform;
 
-/// This crate's version, as in its `Cargo.toml`, such as `"0.3.2"`. Record it
+/// This crate's version, as in its `Cargo.toml`, such as `"0.4.0"`. Record it
 /// next to saved results, so a rerun can tell a change in the design from a
 /// change in the engine. [`devices::VERSION`] is the device crate's.
 ///
