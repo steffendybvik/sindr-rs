@@ -734,7 +734,7 @@ The simulator ignores `Part` data, except `Part::thermal`, which heats the part'
 A part (a real component) or a module (a board of parts) is a block described in a TOML file: its pins, what an instance may set, its ratings, and what it is made of.
 
 ```toml
-format = "1.0"
+format = "0.1"
 
 [part]                    # or [module]
 name = "R-0603"
@@ -760,7 +760,7 @@ circuit.place(&library, Instance::new("R1", "R-0603", ["in", "out"]).with_param(
 let report = check_ratings(&circuit, &solve_op(&circuit)?)?;
 ```
 
-`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. The file format is in the `sindr::library` docs; `cargo run --example part_library` is a worked example.
+`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. In `Instance::named`, a pin left open is `"~"`. The file format is in the `sindr::library` docs. It is experimental, so a later release may change it; `cargo run --example part_library` is a worked example.
 
 ### Reading results
 
@@ -1758,6 +1758,7 @@ These are gaps a SPICE user would reasonably expect. They are plausible addition
 - **No CLI**. sindr is a library only.
 - **No schematic input**. Circuits are written as Rust `Vec<CircuitElement>` (or JSON via serde).
 - **No parsers for editors' own netlist files.** `sindr::import` takes a netlist an editor has already read (components, values, nets), not the editor's file format.
+- **The part file format is experimental.** `sindr::library` reads files of format `0.1` only, and a later release may change the format without reading older files.
 - **No part-number lookup.** `sindr::import` builds a model from what a part's data says (a colour, datasheet figures such as `vf` at `if`, `hfe`, `vce_sat`, `vth`, `rds_on`), not from its part number: a `PMBT3904` with no figures gets the default NPN, with a warning in `ImportedCircuit::warnings`.
 - **Datasheet fits are as simple as the models.** A BJT's gain is the same at every collector current (`hfe_ic` doesn't move it), and with no collector resistance in the model a Vce(sat) fit gives a low BR. A MOSFET fit is Level 1 through one threshold and one on-resistance point, so the transfer curve between them is a square law. A zener fit shifts only the breakdown voltage; its 1 Ω dynamic resistance is fixed. An LED given by `vf` at `if` imports as a diode element with the fitted model, not as an LED element.
 - **ICs import as black boxes.** A part `sindr::import` has no kind for (a microcontroller, a timer) can come in as a `ComponentKind::BlackBox`, which simulates nothing: its pins draw and drive no current, so a net only it holds up floats. Model the part's behaviour with bench sources and loads, or leave it out of the analysis.
@@ -6172,6 +6173,10 @@ assert_eq!(circuit.flatten().unwrap().components[0].id(), "X1.Rs");
 /// Separator between instance-path segments in flattened names.
 pub const PATH_SEPARATOR: char = '.';
 
+/// What [`Instance::nets`] binds a pin to that is left open: a net of its
+/// own, tied to ground through a pin's leakage when the part uses it.
+pub const OPEN_PIN: &str = "~";
+
 /// A reusable block definition: what `.subckt` is in SPICE.
 ///
 /// Set the fields you need and fill the rest with `..Default::default()`,
@@ -6454,7 +6459,8 @@ pub struct Instance {
     pub params: BTreeMap<String, ParamValue>,
     /// The caller's nets by the block's port (pin) name, instead of
     /// [`nodes`](Self::nodes) by position: every port bound once. An
-    /// instance uses one or the other.
+    /// instance uses one or the other. A pin left open is bound to
+    /// [`OPEN_PIN`]; one of type [`PinKind::NoConnect`] may be left out.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
@@ -6492,7 +6498,8 @@ impl Instance {
     ) -> Self { … }
 
     /// The nets bound to `block`'s ports, in port order: [`nodes`](Self::nodes),
-    /// or [`nets`](Self::nets) read by port name.
+    /// or [`nets`](Self::nets) read by port name, where a pin left open is
+    /// [`OPEN_PIN`].
     ///
     /// # Errors
     ///
@@ -11218,13 +11225,17 @@ pub fn solve_op(circuit: &Circuit) -> Result<SimulationResult, SimError> { … }
 
 Parts and modules from files: a [`Library`] of [`Block`]s.
 
+**The file format is experimental.** It is version `0.1`, and a later
+sindr may change it without reading older files. Files say which version
+they are, so one it doesn't read is an error, never a misreading.
+
 A part (a real component) and a module (a board of parts) are both a
 block: pins are its ports, its models or levels of detail are variants,
 and what an instance may set are its [`params`](Block::params). A file
 describes one in TOML:
 
 ```toml
-format = "1.0"
+format = "0.1"
 
 [part]                    # or [module]
 name = "R-0603"
@@ -11252,14 +11263,14 @@ resistance = "{r}"        # read per instance when flattened
 - An element key the element doesn't have is an error, as is an unknown
   key in the file's own tables, since both are usually typos. Keys
   starting with `x-` are for other tools and ignored, in any table but
-  those whose keys are names (`params`, `nets`, `fields`). A file of a
-  newer minor version than [`FORMAT`] may have keys this sindr doesn't
-  know; they are ignored.
+  those whose keys are names (`params`, `nets`, `fields`).
 - A pin is a name, or `{ name, numbers, type }`: the datasheet's
   numbers that carry it (a tab is a second number on its pin) and its
   electrical type ([`PinKind`](crate::design::PinKind)). The names are
   the block's ports. An instance in a module binds nets by position
-  (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`).
+  (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`). By
+  name, a pin left open is `"~"` (`GPIO1 = "~"`), and one of type
+  `no_connect` may be left out.
 - `limits` are absolute maximums on the part's pins, as an IC's
   datasheet writes them: `{ kind = "voltage", pins = ["VCC", "GND"], max
   = 32 }`, `{ kind = "current", pin = "OUT1", max = 0.04 }`, `{ kind =
@@ -11279,7 +11290,9 @@ resistance = "{r}"        # read per instance when flattened
   primary is the part, so `[parts.<its id>]` adds to the header's data,
   and the tighter of two ratings holds.
 - A part's pin wins over the circuit's ground of the same name: `GND` in
-  the body is the pin, whatever net an instance puts it on.
+  the body is the pin, whatever net an instance puts it on. `"0"` is
+  the circuit's ground, whatever the circuit calls it, unless the part
+  has a pin `0`.
 - A variant may carry `provenance = { source = "fitted", verified =
   "golden", note = "…" }`: see [`Provenance`].
 - A variant may be a vendor's SPICE model, by reference: `subckt = {
@@ -11298,9 +11311,9 @@ same name (a project's own parts over a shared set), then
 into the circuit, which then stands on its own.
 
 ```rust
-/// The newest file format this sindr reads: files of the same major
-/// version load, a newer minor one with its unknown keys ignored.
-pub const FORMAT: &str = "1.0";
+/// The file format this sindr reads. It is experimental: while it is `0.x`,
+/// only files of exactly this version load.
+pub const FORMAT: &str = "0.1";
 
 /// Blocks loaded from part and module files, by name.
 pub struct Library {
@@ -11314,7 +11327,7 @@ pub enum LibraryError {
     #[error("{0}")]
     Syntax(String),
     /// A format version this sindr doesn't read.
-    #[error("format `{0}`: this sindr reads format {FORMAT} and older 1.x")]
+    #[error("format `{0}`: this sindr reads format {FORMAT}")]
     Format(String),
     /// The file's content doesn't make a block.
     #[error("`{name}`: {reason}")]
@@ -16429,7 +16442,7 @@ use sindr::{check_ratings, solve_op, Circuit, CircuitElement};
 
 /// A resistor whose value an instance sets.
 const RESISTOR: &str = r#"
-format = "1.0"
+format = "0.1"
 
 [part]
 name = "R-0603"
@@ -16448,7 +16461,7 @@ resistance = "{r}"
 
 /// A 3.3 V regulator board: the regulator, and a bleeder from the part above.
 const BOARD: &str = r#"
-format = "1.0"
+format = "0.1"
 
 [module]
 name = "LDO-BOARD"

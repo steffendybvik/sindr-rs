@@ -236,13 +236,13 @@ fn a_module_inside_a_module_takes_its_parent_parameter() {
 #[test]
 fn files_with_mistakes_are_refused() {
     let mut lib = Library::new();
-    let typo = "format = \"1.0\"\n[part]\nname = \"X\"\npins = [\"1\"]\nfootprnt = \"0603\"\n";
+    let typo = "format = \"0.1\"\n[part]\nname = \"X\"\npins = [\"1\"]\nfootprnt = \"0603\"\n";
     assert!(
         matches!(lib.load_str(typo), Err(LibraryError::Invalid { ref reason, .. }) if reason.contains("footprnt"))
     );
     let future = "format = \"2.0\"\n[part]\nname = \"X\"\npins = [\"1\"]\n";
     assert!(matches!(lib.load_str(future), Err(LibraryError::Format(_))));
-    let unknown_param = "format = \"1.0\"\n[part]\nname = \"X\"\npins = [\"1\", \"2\"]\n\
+    let unknown_param = "format = \"0.1\"\n[part]\nname = \"X\"\npins = [\"1\", \"2\"]\n\
         [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"1\", \"2\"]\nresistance = \"{rr}\"\n";
     assert!(matches!(
         lib.load_str(unknown_param),
@@ -275,11 +275,11 @@ fn a_placed_circuit_round_trips_through_json() {
     );
 }
 
-// ---- Regressions from the review of the prototype (SIN-301).
+// ---- Regressions from the review of the prototype.
 
 fn one_resistor(extra: &str) -> String {
     format!(
-        "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"1\", \"2\"]\n\
+        "format = \"0.1\"\n[part]\nname = \"P\"\npins = [\"1\", \"2\"]\n\
          [params]\nr = {{ default = 1e3 }}\n\
          [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"1\", \"2\"]\nresistance = \"{{r}}\"\n{extra}"
     )
@@ -392,15 +392,15 @@ fn bad_parameter_declarations_are_refused() {
         ("r = { default = 1, finall = true }", "unknown key"),
     ] {
         let text = format!(
-            "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"1\", \"2\"]\n[params]\n{decl}\n\
+            "format = \"0.1\"\n[part]\nname = \"P\"\npins = [\"1\", \"2\"]\n[params]\n{decl}\n\
              [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"1\", \"2\"]\nresistance = 1\n"
         );
         assert!(lib.load_str(&text).is_err(), "{why}: {decl}");
     }
-    let twice = "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"1\"]\n[params]\nR = { default = 1 }\nr = { default = 2 }\n";
+    let twice = "format = \"0.1\"\n[part]\nname = \"P\"\npins = [\"1\"]\n[params]\nR = { default = 1 }\nr = { default = 2 }\n";
     assert!(lib.load_str(twice).is_err(), "case-only duplicates");
     // An expression with no finite value at the defaults.
-    let text = "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"1\", \"2\"]\n\
+    let text = "format = \"0.1\"\n[part]\nname = \"P\"\npins = [\"1\", \"2\"]\n\
         [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"1\", \"2\"]\nresistance = \"{1/0}\"\n";
     assert!(lib.load_str(text).is_err());
 }
@@ -541,11 +541,20 @@ fn provenance_survives_placing_and_json() {
 }
 
 #[test]
-fn a_newer_minor_version_loads_with_its_new_keys_ignored() {
+fn only_this_format_version_loads() {
     let mut lib = Library::new();
-    let text = one_resistor("").replace("format = \"1.0\"", "format = \"1.9\"")
-        + "\n[from_the_future]\nq = 1\n";
-    assert!(lib.load_str(&text).is_ok());
+    for other in ["0.2", "1.0", "0.1.0", "one"] {
+        // Another version's file may have another shape: the version is
+        // what is wrong with it.
+        let text = format!("format = \"{other}\"\n[from_the_future]\nq = 1\n");
+        assert_eq!(
+            lib.load_str(&text),
+            Err(LibraryError::Format(other.to_string()))
+        );
+    }
+    let none = one_resistor("").replace("format = \"0.1\"\n", "");
+    let err = lib.load_str(&none).unwrap_err().to_string();
+    assert!(err.contains("format"), "{err}");
 }
 
 #[cfg(unix)]
@@ -561,7 +570,7 @@ fn load_dir_doesnt_loop_on_a_symlink_back_up() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// ---- Pins (SIN-304).
+// ---- Pins.
 
 #[test]
 fn a_tab_is_a_second_number_on_its_pin_and_instances_bind_by_name() {
@@ -611,7 +620,7 @@ fn binding_by_name_is_checked() {
     let ldo = "LDO-3V3-SOT223";
     assert!(matches!(
         place(Instance::named("U1", ldo, [("VIN", "vbus"), ("GND", "gnd")])),
-        DesignError::PinBinding { ref reason, .. } if reason.contains("VOUT")
+        DesignError::PinBinding { ref reason, .. } if reason.contains("VOUT") && reason.contains('~')
     ));
     assert!(matches!(
         place(Instance::named("U1", ldo, [("VIN", "vbus"), ("VOUT", "o"), ("GND", "gnd"), ("TAB", "o")])),
@@ -623,11 +632,162 @@ fn binding_by_name_is_checked() {
 }
 
 #[test]
+fn a_pin_keeps_its_type_without_a_number() {
+    let mut lib = Library::new();
+    lib.load_str(&one_resistor("").replace(
+        r#"pins = ["1", "2"]"#,
+        r#"pins = [{ name = "1", type = "power_in" }, "2"]"#,
+    ))
+    .unwrap();
+    let pins = &lib.get("P").unwrap().part.as_ref().unwrap().pins;
+    assert_eq!(pins.len(), 2);
+    assert_eq!(pins[0].kind, sindr::PinKind::PowerIn);
+    assert_eq!(pins[1].kind, sindr::PinKind::Passive);
+}
+
+/// A board with a spare GPIO: nothing outside is on the open pin, and what
+/// drives it inside still solves.
+#[test]
+fn a_boards_spare_pin_is_left_open() {
+    let lib = library();
+    let mut c = Circuit::new(
+        "gnd",
+        vec![
+            supply("V1", "vbus", 5.0),
+            resistor("RL", "vdd", "gnd", 100.0),
+            resistor("RLED", "led", "gnd", 1e3),
+        ],
+    );
+    c.place(
+        &lib,
+        Instance::named(
+            "U1",
+            "MCU-DEVBOARD",
+            [
+                ("VBUS", "vbus"),
+                ("VDD", "vdd"),
+                ("GND", "gnd"),
+                ("GPIO0", "~"),
+                ("GPIO1", "led"),
+            ],
+        ),
+    )
+    .unwrap();
+    let op = solve_op(&c).unwrap();
+    assert!((op.voltage("vdd").unwrap() - 3.3).abs() < 1e-3);
+    // GPIO0 drives high into nothing: the rail.
+    assert!((op.voltage("U1.GPIO0").unwrap() - 3.3).abs() < 1e-3);
+    // The leakage that holds the pin isn't a part to rate.
+    let report = check_ratings(&c, &op).unwrap();
+    assert!(report.checks.iter().all(|k| !k.part.contains('~')));
+}
+
+/// `[part]` P with a resistor from A to B, `pins` and `limits` as given.
+fn a_to_b(pins: &str, limits: &str) -> String {
+    format!(
+        "format = \"0.1\"\n[part]\nname = \"P\"\npins = {pins}\nlimits = [{limits}]\n\
+         [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"A\", \"B\"]\nresistance = 1e3\n"
+    )
+}
+
+#[test]
+fn an_open_pin_floats_to_what_its_part_puts_on_it() {
+    let sensed = r#"{ kind = "current", pin = "B", max = 1 }"#;
+    for limits in ["", sensed] {
+        let mut lib = Library::new();
+        lib.load_str(&a_to_b(r#"["A", "B"]"#, limits)).unwrap();
+        let mut c = Circuit::new("gnd", vec![supply("V1", "a", 5.0)]);
+        c.place(&lib, Instance::named("R1", "P", [("A", "a"), ("B", "~")]))
+            .unwrap();
+        let op = solve_op(&c).unwrap();
+        // 5 V through 1 kΩ into the pin's leakage.
+        assert!((op.voltage("R1.B").unwrap() - 5.0).abs() < 1e-6);
+        // Two open pins of a name are two nets.
+        c.place(&lib, Instance::named("R2", "P", [("A", "gnd"), ("B", "~")]))
+            .unwrap();
+        let op = solve_op(&c).unwrap();
+        assert!((op.voltage("R1.B").unwrap() - 5.0).abs() < 1e-6);
+        assert!(op.voltage("R2.B").unwrap().abs() < 1e-6);
+    }
+}
+
+#[test]
+fn a_no_connect_pin_may_be_left_out() {
+    let pins = r#"["A", "B", { name = "NC", numbers = ["3"], type = "no_connect" }]"#;
+    let mut lib = Library::new();
+    lib.load_str(&a_to_b(pins, "")).unwrap();
+    let mut c = Circuit::new("gnd", vec![supply("V1", "a", 5.0)]);
+    c.place(&lib, Instance::named("R1", "P", [("A", "a"), ("B", "gnd")]))
+        .unwrap();
+    let op = solve_op(&c).unwrap();
+    assert!((op.current("R1").unwrap().abs() - 5e-3).abs() < 1e-9);
+    // Nothing is on it, so it adds nothing to the circuit.
+    assert_eq!(c.flatten().unwrap().components.len(), 2);
+}
+
+/// A part whose only use of pin S is to read it, as an IC's input does.
+#[test]
+fn an_open_pin_that_is_only_read_is_at_ground() {
+    let reads = [
+        "type = \"vcvs\"\nid = \"E\"\nnodes = [\"O\", \"0\"]\ncontrol_nodes = [\"S\", \"0\"]\ngain = 2\n",
+        "type = \"behavioural\"\nid = \"E\"\nnodes = [\"O\", \"0\"]\noutput = \"voltage\"\nexpr = \"2*v(S)+1\"\n",
+    ];
+    for (body, want) in reads.into_iter().zip([0.0, 1.0]) {
+        let mut lib = Library::new();
+        lib.load_str(&format!(
+            "format = \"0.1\"\n[part]\nname = \"P\"\npins = [\"S\", \"O\"]\n[[body]]\n{body}"
+        ))
+        .unwrap();
+        let mut c = Circuit::new("gnd", vec![resistor("RL", "o", "gnd", 1e3)]);
+        c.place(&lib, Instance::named("U1", "P", [("S", "~"), ("O", "o")]))
+            .unwrap();
+        let op = solve_op(&c).unwrap();
+        assert!((op.voltage("o").unwrap() - want).abs() < 1e-9, "{body}");
+    }
+}
+
+#[test]
+fn zero_in_a_part_is_the_circuits_ground() {
+    let mut lib = Library::new();
+    lib.load_str(
+        &a_to_b(r#"["A"]"#, "").replace("nodes = [\"A\", \"B\"]", "nodes = [\"A\", \"0\"]"),
+    )
+    .unwrap();
+    lib.load_str(
+        "format = \"0.1\"\n[module]\nname = \"M\"\npins = [\"X\"]\n\
+         [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"X\", \"mid\"]\nresistance = 1e3\n\
+         [[body]]\ntype = \"resistor\"\nid = \"R2\"\nnodes = [\"mid\", \"0\"]\nresistance = 1e3\n\
+         [[instances]]\nid = \"U1\"\nblock = \"P\"\nnodes = [\"mid\"]\n",
+    )
+    .unwrap();
+    for ground in ["0", "gnd", "GND"] {
+        let mut c = Circuit::new(
+            ground,
+            vec![VoltageSource::dc("V1", ["in", ground], 3.0).into()],
+        );
+        c.place(&lib, Instance::new("M1", "M", ["in"])).unwrap();
+        // 1 kΩ over 1 kΩ ‖ 1 kΩ.
+        let op = solve_op(&c).unwrap();
+        assert!(
+            (op.voltage("M1.mid").unwrap() - 1.0).abs() < 1e-9,
+            "{ground}"
+        );
+        #[cfg(feature = "spice")]
+        {
+            let deck = sindr::spice::to_netlist(&c, "t").unwrap();
+            let back = sindr::spice::parse_str(&deck).unwrap().circuit;
+            let i = solve_op(&back).unwrap().current("v1").unwrap();
+            assert!((i.abs() - 2e-3).abs() < 1e-9, "{ground}: {deck}");
+        }
+    }
+}
+
+#[test]
 fn pin_numbers_and_names_must_be_unique() {
     let mut lib = Library::new();
     let file = |pins: &str| {
         format!(
-            "format = \"1.0\"\n[part]\nname = \"P\"\npins = {pins}\n\
+            "format = \"0.1\"\n[part]\nname = \"P\"\npins = {pins}\n\
              [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"A\", \"B\"]\nresistance = 1\n"
         )
     };
@@ -682,7 +842,7 @@ fn named_bindings_round_trip_and_export() {
     );
 }
 
-// ---- Naming (SIN-303).
+// ---- Naming.
 
 #[test]
 fn the_primary_takes_the_instance_id_in_every_variant() {
@@ -791,7 +951,7 @@ fn a_sibling_reading_the_primarys_current_follows_its_name() {
     );
 }
 
-// ---- Ratings and thermal on any part (SIN-302).
+// ---- Ratings and thermal on any part.
 
 fn ldo(vin: f64, load: f64) -> Circuit {
     let mut c = Circuit::new(
@@ -975,7 +1135,7 @@ fn bad_limits_are_refused() {
     let mut lib = Library::new();
     let file = |limits: &str| {
         format!(
-            "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"A\", \"B\"]\nlimits = [{limits}]\n\
+            "format = \"0.1\"\n[part]\nname = \"P\"\npins = [\"A\", \"B\"]\nlimits = [{limits}]\n\
              [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"A\", \"B\"]\nresistance = 1\n"
         )
     };
@@ -993,13 +1153,13 @@ fn bad_limits_are_refused() {
     }
 }
 
-// ---- Parameters beyond numbers (SIN-306).
+// ---- Parameters beyond numbers.
 
 fn board() -> Library {
     let mut lib = library();
     lib.load_str(
         r#"
-format = "1.0"
+format = "0.1"
 [part]
 name = "LED-BOARD"
 pins = ["IN", "GND"]
@@ -1100,7 +1260,7 @@ fn bad_kinds_are_refused() {
     let mut lib = Library::new();
     let file = |params: &str| {
         format!(
-            "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"A\", \"B\"]\n[params]\n{params}\n\
+            "format = \"0.1\"\n[part]\nname = \"P\"\npins = [\"A\", \"B\"]\n[params]\n{params}\n\
              [[body]]\ntype = \"resistor\"\nid = \"R\"\nnodes = [\"A\", \"B\"]\nresistance = 1\n"
         )
     };
@@ -1112,6 +1272,6 @@ fn bad_kinds_are_refused() {
     ] {
         assert!(lib.load_str(&file(bad)).is_err(), "{bad}");
     }
-    let circular = "format = \"1.0\"\n[part]\nname = \"P\"\npins = [\"A\"]\n[derived]\na = \"{b}\"\nb = \"{a}\"\n";
+    let circular = "format = \"0.1\"\n[part]\nname = \"P\"\npins = [\"A\"]\n[derived]\na = \"{b}\"\nb = \"{a}\"\n";
     assert!(lib.load_str(circular).is_err());
 }

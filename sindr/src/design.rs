@@ -87,6 +87,19 @@ pub const PATH_SEPARATOR: char = '.';
 /// name is one of the part's pins: `::GND` is the circuit's ground.
 pub(crate) const SHARED_NET: &str = "::";
 
+/// What [`Instance::nets`] binds a pin to that is left open: a net of its
+/// own, tied to ground through a pin's leakage when the part uses it.
+pub const OPEN_PIN: &str = "~";
+
+/// How the leakage resistor of an open pin ends its id: `U1.~GPIO1~open`.
+const LEAK_SUFFIX: &str = "~open";
+
+/// Whether the element `id` is an open pin's leakage, which flattening adds
+/// and no part rates.
+pub(crate) fn is_leak(id: &str) -> bool {
+    id.ends_with(LEAK_SUFFIX)
+}
+
 /// A reusable block definition: what `.subckt` is in SPICE.
 ///
 /// Set the fields you need and fill the rest with `..Default::default()`,
@@ -256,6 +269,15 @@ impl Block {
             primary: v.primary.as_deref(),
             when: &v.when,
             model_ref: v.model_ref.as_ref(),
+        })
+    }
+
+    /// Whether the block is a part whose pin `port` isn't connected inside.
+    fn is_no_connect(&self, port: &str) -> bool {
+        self.part.as_ref().is_some_and(|part| {
+            part.pins
+                .iter()
+                .any(|p| p.name == port && p.kind == PinKind::NoConnect)
         })
     }
 
@@ -434,7 +456,8 @@ pub struct Instance {
     pub params: BTreeMap<String, ParamValue>,
     /// The caller's nets by the block's port (pin) name, instead of
     /// [`nodes`](Self::nodes) by position: every port bound once. An
-    /// instance uses one or the other.
+    /// instance uses one or the other. A pin left open is bound to
+    /// [`OPEN_PIN`]; one of type [`PinKind::NoConnect`] may be left out.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
@@ -493,7 +516,8 @@ impl Instance {
     }
 
     /// The nets bound to `block`'s ports, in port order: [`nodes`](Self::nodes),
-    /// or [`nets`](Self::nets) read by port name.
+    /// or [`nets`](Self::nets) read by port name, where a pin left open is
+    /// [`OPEN_PIN`].
     ///
     /// # Errors
     ///
@@ -534,7 +558,12 @@ impl Instance {
                 self.nets
                     .get(port)
                     .map(String::as_str)
-                    .ok_or_else(|| bad(format!("leaves pin `{port}` unconnected")))
+                    .or_else(|| block.is_no_connect(port).then_some(OPEN_PIN))
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "leaves pin `{port}` unconnected: bind it to `{OPEN_PIN}` if it is open"
+                        ))
+                    })
             })
             .collect()
     }
@@ -1479,6 +1508,7 @@ impl Circuit {
             stack: Vec::new(),
             out: &mut out,
             placed: Vec::new(),
+            open: Vec::new(),
         };
         // Counted before anything is built, so a design that would blow
         // up costs nothing to refuse. Only when a cheap bound says it might.
@@ -1498,7 +1528,9 @@ impl Circuit {
             expander.expand(instance, "", &HashMap::new(), &top)?;
         }
         let mut placed = std::mem::take(&mut expander.placed);
+        let open = std::mem::take(&mut expander.open);
         drop_idle_senses(&mut out, &mut placed);
+        tie_open_pins(&mut out, &open);
         Ok((Cow::Owned(out), placed))
     }
 }
@@ -1573,6 +1605,8 @@ struct Expander<'a> {
     stack: Vec<&'a str>,
     out: &'a mut Circuit,
     placed: Vec<Placed>,
+    /// The pins left open: each one's instance path and port.
+    open: Vec<(String, String)>,
 }
 
 impl<'a> Expander<'a> {
@@ -1634,7 +1668,16 @@ impl<'a> Expander<'a> {
             .ports
             .iter()
             .zip(bound)
-            .map(|(port, net)| (port.as_str(), self.net(net, parent, parent_ports)))
+            .map(|(port, net)| {
+                // By position `~` is a net's name, as any other is.
+                let net = if net == OPEN_PIN && instance.nodes.is_empty() {
+                    self.open.push((path.clone(), port.clone()));
+                    join(&path, port)
+                } else {
+                    self.net(net, parent, parent_ports)
+                };
+                (port.as_str(), net)
+            })
             .collect();
         check_params(&instance.block, block)?;
         let params = instance_params(block, instance, &path, parent_params)?;
@@ -1692,6 +1735,11 @@ impl<'a> Expander<'a> {
             // `GND` is the pin. A plain block's port doesn't, as in SPICE.
             if block.part.is_none() {
                 ports.retain(|port, _| !self.is_shared(port));
+            } else if !self.is_shared("0") {
+                // A part is written without knowing what the circuit calls
+                // its ground: `0` in it is that net.
+                let ground = self.design.ground_node.clone();
+                ports.entry("0").or_insert(ground);
             }
             let mut sense = HashMap::new();
             for limit in &part.limits {
@@ -1893,6 +1941,31 @@ fn drop_idle_senses(out: &mut Circuit, placed: &mut [Placed]) {
     }
     for net in placed.iter_mut().flat_map(|p| p.nets.values_mut()) {
         *net = settle(net);
+    }
+}
+
+/// Ties each open pin something inside its part sits on or reads to ground
+/// through a pin's leakage, so it has a voltage, as an open IC pin does. A
+/// pin nothing uses needs none.
+fn tie_open_pins(out: &mut Circuit, open: &[(String, String)]) {
+    if open.is_empty() {
+        return;
+    }
+    let used: HashSet<String> = out
+        .components
+        .iter()
+        .flat_map(|c| c.all_nodes().into_iter().map(ToString::to_string))
+        .collect();
+    for (path, port) in open {
+        let net = join(path, port);
+        if used.contains(&net) {
+            out.components
+                .push(CircuitElement::Resistor(crate::element::Resistor {
+                    id: join(path, &format!("~{port}{LEAK_SUFFIX}")),
+                    nodes: [net.into(), out.ground_node.clone().into()],
+                    resistance: crate::import::HIGH_IMPEDANCE_OHMS,
+                }));
+        }
     }
 }
 

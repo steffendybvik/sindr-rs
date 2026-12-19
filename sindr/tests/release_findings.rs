@@ -110,7 +110,7 @@ fn part_data_at_the_top_of_a_file_is_for_every_variant() {
         )
     };
     let lib = library(&format!(
-        "format = \"1.0\"\n[module]\nname = \"M\"\npins = [\"A\", \"B\"]\n\
+        "format = \"0.1\"\n[module]\nname = \"M\"\npins = [\"A\", \"B\"]\n\
          [parts.R1]\nratings = {{ power = 0.1 }}\n{}{}\
          [variants.three.parts.R1]\nreference = \"R9\"\n{}",
         body("one", 100.0),
@@ -131,7 +131,7 @@ fn vendor(pa: &'static str, pb: &'static str) -> Library {
     let mut lib = Library::new();
     for name in ["PA", "PB"] {
         lib.load_str(&format!(
-            "format = \"1.0\"\n[part]\nname = \"{name}\"\npins = [\"A\", \"B\"]\n\
+            "format = \"0.1\"\n[part]\nname = \"{name}\"\npins = [\"A\", \"B\"]\n\
              [variants.v]\nsubckt = {{ file = \"{name}\", name = \"X\", pins = [\"A\", \"B\"] }}\n"
         ))
         .unwrap();
@@ -166,7 +166,7 @@ fn a_vendor_models_global_never_joins_another_parts_own_net() {
     // Both in one module, read in the same call.
     let mut lib = lib;
     lib.load_str(
-        "format = \"1.0\"\n[module]\nname = \"M\"\npins = [\"A\", \"B\"]\n\
+        "format = \"0.1\"\n[module]\nname = \"M\"\npins = [\"A\", \"B\"]\n\
          [[instances]]\nid = \"U1\"\nblock = \"PA\"\nnodes = [\"A\", \"B\"]\n\
          [[instances]]\nid = \"U2\"\nblock = \"PB\"\nnodes = [\"A\", \"B\"]\n",
     )
@@ -230,7 +230,7 @@ fn every_card_takes_the_names_a_deck_is_written_with() {
 #[test]
 fn a_drain_current_rating_can_follow_a_parameter() {
     let text = r#"
-format = "1.0"
+format = "0.1"
 [part]
 name = "Q"
 pins = ["D", "G", "S"]

@@ -31,9 +31,11 @@ transient that gets past a Newton failure in fewer steps.
 ### Added
 
 - **Part and module files** (the `library` feature, on by default):
-  `Library::load_str` and `load_dir` read `format = "1.0"` TOML files,
+  `Library::load_str` and `load_dir` read `format = "0.1"` TOML files,
   each a part or a module, and `Circuit::place` puts one in a circuit,
   returning a warning for each line of a vendor model sindr can't take.
+  The format is experimental: a later sindr may change it, and a file of
+  any other version is refused.
   Unknown keys in the file's tables, `ratings`, `thermal` and `parts`
   are an error, as is a number that is `nan` or `inf`.
 - **Block parameters:** `Block::params` with defaults, ranges and `fixed`;
@@ -45,7 +47,8 @@ transient that gets past a Newton failure in fewer steps.
   `Instance::params` sets them, as numbers or expressions of the parent's.
 - **Pins:** `Part::pins` gives each pin its package numbers and electrical
   type (`Pin`, `PinKind`). `Instance::nets` and `Instance::named` bind
-  nets by pin name.
+  nets by pin name. A pin left open is bound to `"~"` (`OPEN_PIN`), and one
+  of type `no_connect` may be left out.
 - **Naming:** `Block::primary` and `Variant::primary` name the element
   that takes the instance's own id (`D1`, not `D1.D`) in every variant.
   A one-element part gets it without saying so.
