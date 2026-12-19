@@ -35,7 +35,7 @@ fn library(text: &str) -> Library {
 fn two(header: &str) -> String {
     format!(
         r#"
-format = "1.0"
+format = "0.1"
 [part]
 name = "P"
 pins = ["A", "B"]
@@ -62,7 +62,7 @@ ratings = {{ power = 1.0 }}
 fn one(pins: &str, header: &str, rest: &str) -> String {
     format!(
         r#"
-format = "1.0"
+format = "0.1"
 [part]
 name = "P"
 pins = {pins}
@@ -224,7 +224,7 @@ fn a_current_limit_with_a_min_is_signed() {
 #[test]
 fn a_one_element_part_that_needs_no_rating_is_still_unverified() {
     let text = r#"
-format = "1.0"
+format = "0.1"
 [part]
 name = "P"
 pins = ["INP", "INN", "OUT"]
@@ -333,7 +333,7 @@ fn a_limit_on_a_pin_the_variant_leaves_open_reads_no_current() {
     // A module with its own limit on a pin only the part's open pin is on.
     lib.load_str(
         r#"
-format = "1.0"
+format = "0.1"
 [module]
 name = "M"
 pins = ["A", "B", "EN"]
@@ -391,7 +391,7 @@ fn energy_a_capacitor_stores_is_not_heat() {
     });
     let mut c = Circuit::new("gnd", vec![source.into()]);
     let text = r#"
-format = "1.0"
+format = "0.1"
 [module]
 name = "P"
 pins = ["A", "B"]
@@ -444,7 +444,7 @@ id = "R1"
 nodes = ["A", "B"]
 resistance = 1000.0
 "#;
-    let text = format!("format = \"1.0\"\n[part]\nname = \"P\"\npins = {AB}\n{variants}");
+    let text = format!("format = \"0.1\"\n[part]\nname = \"P\"\npins = {AB}\n{variants}");
     for variant in ["a", "b"] {
         let mut c = Circuit::new("gnd", vec![supply("in", "gnd", 10.0)]);
         c.place(
@@ -496,7 +496,7 @@ fn limits_a_module_sets_on_a_part_inside_it_are_checked() {
     let mut lib = library(&two(""));
     lib.load_str(
         r#"
-format = "1.0"
+format = "0.1"
 [module]
 name = "M"
 pins = ["A", "B"]
@@ -525,7 +525,7 @@ limits = [{ kind = "current", pin = "A", max = 0.001 }]"#;
     let mut lib = library(&two(limits));
     lib.load_str(
         r#"
-format = "1.0"
+format = "0.1"
 [module]
 name = "M"
 pins = ["A", "B"]
@@ -619,10 +619,10 @@ fn ratings_over_gives_the_failing_run_once() {
 
 #[test]
 fn keys_for_others_are_ignored_in_nested_tables() {
-    let text = |format: &str, key: &str| {
+    let text = |key: &str| {
         format!(
             r#"
-format = "{format}"
+format = "0.1"
 [module]
 name = "M"
 pins = [{{ name = "A", numbers = ["1"], {key} }}, "B"]
@@ -644,21 +644,15 @@ limits = [{{ kind = "power", max = 1.0, {key} }}]
         )
     };
     let load = |text: &str| Library::new().load_str(text).map_err(|e| e.to_string());
-    load(&text("1.0", r#"x-note = "q""#)).unwrap();
-    load(&text("1.9", r#"label = "q""#)).unwrap();
-    // In a file of our own version it is a typo, with the line it is on.
-    let e = load(&text("1.0", r#"label = "q""#)).unwrap_err();
+    load(&text(r#"x-note = "q""#)).unwrap();
+    // Any other is a typo, with the line it is on.
+    let e = load(&text(r#"label = "q""#)).unwrap_err();
     assert!(e.contains("label") && e.contains("line"), "{e}");
     // What is ignored changes nothing else.
-    let mut lib = library(&text("1.9", r#"label = "q""#));
-    let mut plain = library(&text("1.0", r#"x-note = "q""#));
-    for l in [&mut lib, &mut plain] {
-        assert_eq!(
-            l.get("M").unwrap().params["r"].default,
-            sindr::ParamValue::Number(1e3)
-        );
-        assert_eq!(l.get("M").unwrap().part.as_ref().unwrap().limits.len(), 1);
-    }
+    let lib = library(&text(r#"x-note = "q""#));
+    let m = lib.get("M").unwrap();
+    assert_eq!(m.params["r"].default, sindr::ParamValue::Number(1e3));
+    assert_eq!(m.part.as_ref().unwrap().limits.len(), 1);
 }
 
 #[cfg(feature = "spice")]
@@ -702,7 +696,7 @@ subckt = { file = "m.lib", name = "X", pins = ["A", "B"] }
     /// One native variant and a vendor's.
     fn with_vendor(primary: &str) -> String {
         format!(
-            "format = \"1.0\"\n[part]\nname = \"P\"\npins = {AB}\ndefault_variant = \"own\"\n\
+            "format = \"0.1\"\n[part]\nname = \"P\"\npins = {AB}\ndefault_variant = \"own\"\n\
              [variants.own]\n{primary}\n[[variants.own.body]]\ntype = \"resistor\"\nid = \"R\"\n\
              nodes = [\"A\", \"B\"]\nresistance = 1000.0\n{VENDOR}"
         )
@@ -751,7 +745,7 @@ subckt = { file = "m.lib", name = "X", pins = ["A", "B"] }
     #[test]
     fn a_vendor_models_ground_is_the_circuits_whatever_the_pins_are_called() {
         let text = r#"
-format = "1.0"
+format = "0.1"
 [part]
 name = "P"
 pins = ["IN", "OUT", "GND"]

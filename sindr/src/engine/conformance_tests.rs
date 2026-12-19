@@ -323,7 +323,7 @@ fn expected(element: &CircuitElement) -> Expect {
         ),
         E::Diode(_) | E::Led(_) | E::SchottkyDiode(_) => x(ok, Yes, true, true),
         E::ZenerDiode(_) => x(
-            Err("gap: breakdown clamp isn't SPICE's BV/IBV (SIN-250)"),
+            Err("gap: breakdown clamp isn't SPICE's BV/IBV"),
             No("gap: no shot noise"),
             true,
             true,

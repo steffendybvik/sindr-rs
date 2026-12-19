@@ -1,5 +1,5 @@
 # A made-up MCU board: USB in, its own LDO module, two GPIOs.
-format = "1.0"
+format = "0.1"
 
 [module]
 name = "MCU-DEVBOARD"

@@ -155,9 +155,9 @@ pub fn to_netlist(circuit: &Circuit, title: &str) -> Result<String, ExportError>
     let parameterised = by_name(&circuit.instances)
         || circuit.blocks.values().any(|b| {
             // A part's pin named like ground or a global is the pin, where a
-            // `.subckt` would read it as that net.
+            // `.subckt` would read it as that net, and its `0` is the ground.
             let shared = |p: &String| *p == circuit.ground_node || circuit.globals.contains(p);
-            (b.part.is_some() && b.ports.iter().any(shared))
+            (b.part.is_some() && (circuit.ground_node != "0" || b.ports.iter().any(shared)))
                 || !b.params.is_empty()
                 || !b.bindings.is_empty()
                 || !b.when.is_empty()
