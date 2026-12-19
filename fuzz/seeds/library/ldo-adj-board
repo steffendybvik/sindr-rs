@@ -1,5 +1,5 @@
 # A made-up adjustable LDO breakout: output voltage as a parameter.
-format = "1.0"
+format = "0.1"
 
 [module]
 name = "LDO-ADJ-BOARD"

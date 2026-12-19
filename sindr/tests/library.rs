@@ -700,13 +700,13 @@ fn an_open_pin_floats_to_what_its_part_puts_on_it() {
         c.place(&lib, Instance::named("R1", "P", [("A", "a"), ("B", "~")]))
             .unwrap();
         let op = solve_op(&c).unwrap();
-        // 5 V through 1 kΩ into the pin's leakage.
-        assert!((op.voltage("R1.B").unwrap() - 5.0).abs() < 1e-6);
+        // 5 V through 1 kΩ into the pin's 1 GΩ leakage.
+        assert!((op.voltage("R1.B").unwrap() - 5.0).abs() < 1e-5);
         // Two open pins of a name are two nets.
         c.place(&lib, Instance::named("R2", "P", [("A", "gnd"), ("B", "~")]))
             .unwrap();
         let op = solve_op(&c).unwrap();
-        assert!((op.voltage("R1.B").unwrap() - 5.0).abs() < 1e-6);
+        assert!((op.voltage("R1.B").unwrap() - 5.0).abs() < 1e-5);
         assert!(op.voltage("R2.B").unwrap().abs() < 1e-6);
     }
 }
@@ -723,6 +723,121 @@ fn a_no_connect_pin_may_be_left_out() {
     assert!((op.current("R1").unwrap().abs() - 5e-3).abs() < 1e-9);
     // Nothing is on it, so it adds nothing to the circuit.
     assert_eq!(c.flatten().unwrap().components.len(), 2);
+}
+
+/// P with one element between A and B, placed as `U1` on 5 V.
+fn one_element(element: &str, pins: &str, limits: &str, nets: &[(&str, &str)]) -> Circuit {
+    let mut lib = Library::new();
+    lib.load_str(&format!(
+        "format = \"0.1\"\n[part]\nname = \"P\"\npins = {pins}\nlimits = [{limits}]\n\
+         [[body]]\nid = \"E\"\nnodes = [\"A\", \"B\"]\n{element}\n"
+    ))
+    .unwrap();
+    let mut c = Circuit::new(
+        "gnd",
+        vec![supply("V1", "a", 5.0), resistor("RL", "a", "gnd", 1e3)],
+    );
+    c.place(&lib, Instance::named("U1", "P", nets.iter().copied()))
+        .unwrap();
+    c
+}
+
+const R1K: &str = "type = \"resistor\"\nresistance = 1e3";
+const C1U: &str = "type = \"capacitor\"\ncapacitance = 1e-6";
+
+#[test]
+fn an_open_pin_sets_no_time_constant_and_makes_no_noise() {
+    let span = |b: &str| {
+        let mut c = one_element(R1K, r#"["A", "B"]"#, "", &[("A", "a"), ("B", b)]);
+        c.components.push(resistor("RC", "a", "out", 1e3));
+        c.components
+            .push(CircuitElement::Capacitor(sindr::element::Capacitor {
+                id: "C1".into(),
+                nodes: ["out".into(), "gnd".into()],
+                capacitance: 1e-6,
+            }));
+        let noise =
+            sindr::solve_noise(&c, &sindr::NoiseConfig::new("out", "V1", 10.0, 1e3, 3)).unwrap();
+        assert!(noise
+            .sources
+            .iter()
+            .all(|g| !format!("{g:?}").contains("~B")));
+        // The span it picks for itself.
+        let r = sindr::solve_circuit(&c).unwrap();
+        r.transient.unwrap().timesteps.last().unwrap().time
+    };
+    assert_eq!(span("~"), span("gnd"));
+}
+
+#[test]
+fn an_open_pin_behind_a_capacitor_is_at_ground() {
+    let c = one_element(C1U, r#"["A", "B"]"#, "", &[("A", "a"), ("B", "~")]);
+    let v = solve_op(&c).unwrap().voltage("U1.B").unwrap();
+    assert!(v.abs() < 0.01, "{v}");
+}
+
+#[test]
+fn a_capacitor_between_two_open_pins_solves_in_a_transient() {
+    let c = one_element(C1U, r#"["A", "B"]"#, "", &[("A", "~"), ("B", "~")]);
+    let r = sindr::solve_transient(&c, &sindr::TransientConfig::new(1e-4, 1e-6)).unwrap();
+    let last = r.transient.unwrap().timesteps.pop().unwrap();
+    assert!(last.node_voltages["U1.A"].abs() < 1e-6);
+}
+
+#[test]
+fn a_limit_on_an_open_pin_nothing_is_on_is_checked_at_ground() {
+    let c = one_element(
+        R1K,
+        r#"["A", "B", "EN"]"#,
+        r#"{ kind = "voltage", pins = ["EN", "B"], max = 10 }, { kind = "power", max = 1 }"#,
+        &[("A", "a"), ("B", "gnd"), ("EN", "~")],
+    );
+    let report = check_ratings(&c, &solve_op(&c).unwrap()).unwrap();
+    let en = report
+        .checks
+        .iter()
+        .find(|k| k.on.as_deref() == Some("EN-B"))
+        .unwrap();
+    assert_eq!(en.worst, Some(0.0));
+    assert_eq!(en.status, sindr::RatingStatus::Within);
+}
+
+#[test]
+fn pins_left_open_by_position_are_not_joined() {
+    let mut lib = Library::new();
+    lib.load_str(&a_to_b(r#"["A", "B"]"#, "")).unwrap();
+    let mut c = Circuit::new("gnd", vec![supply("V1", "a", 3.0)]);
+    c.place(&lib, Instance::new("R1", "P", ["a", "~"])).unwrap();
+    c.place(&lib, Instance::new("R2", "P", ["gnd", "~"]))
+        .unwrap();
+    let i = |c: &Circuit, id: &str| solve_op(c).unwrap().current(id).unwrap().abs();
+    assert!(i(&c, "R1") < 1e-8);
+    #[cfg(feature = "spice")]
+    {
+        let deck = sindr::spice::to_netlist(&c, "t").unwrap();
+        let back = sindr::spice::parse_str(&deck).unwrap().circuit;
+        assert!(i(&back, "v1") < 1e-8, "{deck}");
+    }
+}
+
+#[test]
+fn a_part_of_only_no_connect_pins_places_with_none() {
+    let mut lib = Library::new();
+    lib.load_str(
+        "format = \"0.1\"\n[part]\nname = \"HOLE\"\n\
+         pins = [{ name = \"1\", numbers = [\"1\"], type = \"no_connect\" }]\n",
+    )
+    .unwrap();
+    let mut c = Circuit::new(
+        "gnd",
+        vec![supply("V1", "a", 5.0), resistor("R1", "a", "gnd", 1e3)],
+    );
+    c.place(
+        &lib,
+        Instance::named("H1", "HOLE", Vec::<(&str, &str)>::new()),
+    )
+    .unwrap();
+    assert!((solve_op(&c).unwrap().voltage("a").unwrap() - 5.0).abs() < 1e-9);
 }
 
 /// A part whose only use of pin S is to read it, as an IC's input does.

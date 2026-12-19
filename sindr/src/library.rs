@@ -43,8 +43,8 @@
 //!   numbers that carry it (a tab is a second number on its pin) and its
 //!   electrical type ([`PinKind`](crate::design::PinKind)). The names are
 //!   the block's ports. An instance in a module binds nets by position
-//!   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`). By
-//!   name, a pin left open is `"~"` (`GPIO1 = "~"`), and one of type
+//!   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`). A
+//!   pin left open is `"~"` (`GPIO1 = "~"`); by name, one of type
 //!   `no_connect` may be left out.
 //! - `limits` are absolute maximums on the part's pins, as an IC's
 //!   datasheet writes them: `{ kind = "voltage", pins = ["VCC", "GND"], max

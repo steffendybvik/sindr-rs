@@ -1,6 +1,6 @@
 # A made-up 60 V N-channel MOSFET with its body diode: two elements, so it
 # names its primary, the channel, in every variant.
-format = "1.0"
+format = "0.1"
 
 [part]
 name = "NMOS-60V"
