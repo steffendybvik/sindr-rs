@@ -1,12 +1,16 @@
 //! Parts and modules from files: a [`Library`] of [`Block`]s.
 //!
+//! **The file format is experimental.** It is version `0.1`, and a later
+//! sindr may change it without reading older files. Files say which version
+//! they are, so one it doesn't read is an error, never a misreading.
+//!
 //! A part (a real component) and a module (a board of parts) are both a
 //! block: pins are its ports, its models or levels of detail are variants,
 //! and what an instance may set are its [`params`](Block::params). A file
 //! describes one in TOML:
 //!
 //! ```toml
-//! format = "1.0"
+//! format = "0.1"
 //!
 //! [part]                    # or [module]
 //! name = "R-0603"
@@ -34,14 +38,14 @@
 //! - An element key the element doesn't have is an error, as is an unknown
 //!   key in the file's own tables, since both are usually typos. Keys
 //!   starting with `x-` are for other tools and ignored, in any table but
-//!   those whose keys are names (`params`, `nets`, `fields`). A file of a
-//!   newer minor version than [`FORMAT`] may have keys this sindr doesn't
-//!   know; they are ignored.
+//!   those whose keys are names (`params`, `nets`, `fields`).
 //! - A pin is a name, or `{ name, numbers, type }`: the datasheet's
 //!   numbers that carry it (a tab is a second number on its pin) and its
 //!   electrical type ([`PinKind`](crate::design::PinKind)). The names are
 //!   the block's ports. An instance in a module binds nets by position
-//!   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`).
+//!   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`). A
+//!   pin left open is `"~"` (`GPIO1 = "~"`); by name, one of type
+//!   `no_connect` may be left out.
 //! - `limits` are absolute maximums on the part's pins, as an IC's
 //!   datasheet writes them: `{ kind = "voltage", pins = ["VCC", "GND"], max
 //!   = 32 }`, `{ kind = "current", pin = "OUT1", max = 0.04 }`, `{ kind =
@@ -61,7 +65,9 @@
 //!   primary is the part, so `[parts.<its id>]` adds to the header's data,
 //!   and the tighter of two ratings holds.
 //! - A part's pin wins over the circuit's ground of the same name: `GND` in
-//!   the body is the pin, whatever net an instance puts it on.
+//!   the body is the pin, whatever net an instance puts it on. `"0"` is
+//!   the circuit's ground, whatever the circuit calls it, unless the part
+//!   has a pin `0`.
 //! - A variant may carry `provenance = { source = "fitted", verified =
 //!   "golden", note = "…" }`: see [`Provenance`].
 //! - A variant may be a vendor's SPICE model, by reference: `subckt = {
@@ -92,9 +98,9 @@ use crate::design::{
 };
 use crate::import::ImportWarning;
 
-/// The newest file format this sindr reads: files of the same major
-/// version load, a newer minor one with its unknown keys ignored.
-pub const FORMAT: &str = "1.0";
+/// The file format this sindr reads. It is experimental: while it is `0.x`,
+/// only files of exactly this version load.
+pub const FORMAT: &str = "0.1";
 
 /// Blocks loaded from part and module files, by name.
 #[derive(Clone, Default)]
@@ -123,7 +129,7 @@ pub enum LibraryError {
     #[error("{0}")]
     Syntax(String),
     /// A format version this sindr doesn't read.
-    #[error("format `{0}`: this sindr reads format {FORMAT} and older 1.x")]
+    #[error("format `{0}`: this sindr reads format {FORMAT}")]
     Format(String),
     /// The file's content doesn't make a block.
     #[error("`{name}`: {reason}")]
@@ -171,7 +177,9 @@ pub enum LibraryError {
 
 #[derive(Deserialize)]
 struct File {
-    format: String,
+    /// Checked before the rest is read.
+    #[serde(rename = "format")]
+    _format: String,
     part: Option<Header>,
     module: Option<Header>,
     #[serde(default)]
@@ -356,12 +364,6 @@ struct Body {
     model_ref: Option<ModelRef>,
 }
 
-/// `(major, minor)` of a `"major.minor"` version.
-fn version(text: &str) -> Option<(u32, u32)> {
-    let (major, minor) = text.split_once('.')?;
-    Some((major.parse().ok()?, minor.parse().ok()?))
-}
-
 impl Library {
     /// An empty library.
     pub fn new() -> Self {
@@ -381,20 +383,18 @@ impl Library {
     pub fn load_str(&mut self, text: &str) -> Result<String, LibraryError> {
         let syntax = |e: toml::de::Error| LibraryError::Syntax(e.to_string());
         let mut raw: toml::Value = toml::from_str(text).map_err(syntax)?;
+        // First, as another version's file needn't have this one's shape.
+        if let Some(theirs) = raw.get("format").and_then(toml::Value::as_str) {
+            if theirs != FORMAT {
+                return Err(LibraryError::Format(theirs.to_string()));
+            }
+        }
         // Straight from the text when it can be, so an error gives its line.
         let file: File = if drop_foreign_keys(&mut raw) {
             raw.clone().try_into().map_err(syntax)?
         } else {
             toml::from_str(text).map_err(syntax)?
         };
-        let ours = version(FORMAT).unwrap_or((1, 0));
-        let theirs =
-            version(&file.format).ok_or_else(|| LibraryError::Format(file.format.clone()))?;
-        if theirs.0 != ours.0 {
-            return Err(LibraryError::Format(file.format));
-        }
-        // A newer minor version may add keys; ours must all be known.
-        let strict = theirs.1 <= ours.1;
         let (header, is_part) = match (file.part, file.module) {
             (Some(h), None) => (h, true),
             (None, Some(h)) => (h, false),
@@ -412,6 +412,8 @@ impl Library {
         if let Some(at) = non_finite(&raw, &mut Vec::new()) {
             return Err(invalid(format!("`{at}` isn't a finite number")));
         }
+        // Names alone (`pins = ["A", "K"]`) are ports, not physical pins.
+        let physical = header.pins.iter().any(|p| matches!(p, PinFile::Full(_)));
         let pins: Vec<Pin> = header.pins.into_iter().map(PinFile::into_pin).collect();
         let mut names = std::collections::HashSet::new();
         let mut numbers = std::collections::HashSet::new();
@@ -442,12 +444,8 @@ impl Library {
             }
             limits.push(limit);
         }
-        // Names alone (`pins = ["A", "K"]`) are ports, not physical pins.
-        let physical = pins.iter().any(|p| !p.numbers.is_empty());
-        if strict {
-            known_keys("the file", &file.extra).map_err(invalid)?;
-            known_keys("[part]", &header.extra).map_err(invalid)?;
-        }
+        known_keys("the file", &file.extra).map_err(invalid)?;
+        known_keys("[part]", &header.extra).map_err(invalid)?;
 
         let probe = Block {
             params: file.params.clone(),
@@ -458,14 +456,12 @@ impl Library {
         let defaults = Scope::defaults(&probe).map_err(|e| invalid(format!("derived {e}")))?;
 
         let mut own =
-            read_body(file.body, file.instances, file.parts, &defaults, strict).map_err(invalid)?;
+            read_body(file.body, file.instances, file.parts, &defaults).map_err(invalid)?;
         own.primary = header.primary.clone();
         let mut variants = BTreeMap::new();
         for (vname, v) in file.variants {
-            if strict {
-                known_keys(&format!("variant `{vname}`"), &v.extra).map_err(invalid)?;
-            }
-            let mut body = read_body(v.body, v.instances, v.parts, &defaults, strict)
+            known_keys(&format!("variant `{vname}`"), &v.extra).map_err(invalid)?;
+            let mut body = read_body(v.body, v.instances, v.parts, &defaults)
                 .map_err(|e| invalid(format!("variant `{vname}`: {e}")))?;
             body.provenance = v.provenance;
             // The header's is every body's that doesn't name its own.
@@ -561,7 +557,7 @@ impl Library {
         }
         let thermal = header
             .thermal
-            .map(|t| read_checked(t, strict))
+            .map(read_checked)
             .transpose()
             .map_err(|e| invalid(format!("thermal {e}")))?;
         let ratings = match header.ratings {
@@ -580,7 +576,7 @@ impl Library {
                         expr,
                     ));
                 }
-                read_checked(table, strict).map_err(|e| invalid(format!("ratings {e}")))?
+                read_checked(table).map_err(|e| invalid(format!("ratings {e}")))?
             }
         };
         let mut fields = header.fields;
@@ -731,37 +727,34 @@ const NESTED_KEYS: [(&[&str], &[&str]); 6] = [
     (&["provenance"], &["source", "verified", "note"]),
 ];
 
-/// Takes the keys out of `file`'s nested tables that aren't this sindr's to
-/// read: another tool's (`x-…`), and in a newer minor format any it doesn't
-/// know. `true` when there were some.
+/// Takes other tools' keys (`x-…`) out of `file`'s nested tables. `true`
+/// when there were some.
 fn drop_foreign_keys(file: &mut toml::Value) -> bool {
-    fn clean(table: &mut toml::Value, path: &[&str], known: &[&str], newer: bool) -> bool {
+    fn clean(table: &mut toml::Value, path: &[&str], known: &[&str]) -> bool {
         let Some((step, rest)) = path.split_first() else {
             let Some(table) = table.as_table_mut() else {
                 return false;
             };
             let before = table.len();
-            table.retain(|k, _| known.contains(&k) || !(newer || k.starts_with("x-")));
+            table.retain(|k, _| known.contains(&k) || !k.starts_with("x-"));
             return table.len() < before;
         };
         let mut found = false;
         match table {
             toml::Value::Table(t) => {
                 for (_, v) in t.iter_mut().filter(|(k, _)| *step == "*" || k == step) {
-                    found |= clean(v, rest, known, newer);
+                    found |= clean(v, rest, known);
                 }
             }
             toml::Value::Array(a) if *step == "*" => {
                 for v in a {
-                    found |= clean(v, rest, known, newer);
+                    found |= clean(v, rest, known);
                 }
             }
             _ => {}
         }
         found
     }
-    let theirs = file.get("format").and_then(|f| version(f.as_str()?));
-    let newer = theirs > version(FORMAT);
     // Each place such a table can be: the file, its header, a variant, and
     // either's [parts].
     let places: [&[&str]; 6] = [
@@ -775,7 +768,7 @@ fn drop_foreign_keys(file: &mut toml::Value) -> bool {
     let mut found = false;
     for place in places {
         for (path, known) in NESTED_KEYS {
-            found |= clean(file, &[place, path].concat(), known, newer);
+            found |= clean(file, &[place, path].concat(), known);
         }
     }
     found
@@ -812,11 +805,10 @@ fn read_body(
     instances: Vec<InstanceFile>,
     parts: BTreeMap<String, toml::Value>,
     defaults: &Scope,
-    strict: bool,
 ) -> Result<Body, String> {
     let mut body = Body::default();
     for (id, part) in parts {
-        let part = read_checked(part, strict).map_err(|e| format!("[parts.{id}] {e}"))?;
+        let part = read_checked(part).map_err(|e| format!("[parts.{id}] {e}"))?;
         body.parts.insert(id, part);
     }
     for mut value in elements {
@@ -850,10 +842,8 @@ fn read_body(
         let element: CircuitElement = value
             .try_into()
             .map_err(|e: toml::de::Error| at(e.message().to_string()))?;
-        if strict {
-            let back = serde_json::to_value(&element).map_err(|e| at(e.to_string()))?;
-            unknown_field(&written, &back, &mut Vec::new()).map_err(at)?;
-        }
+        let back = serde_json::to_value(&element).map_err(|e| at(e.to_string()))?;
+        unknown_field(&written, &back, &mut Vec::new()).map_err(at)?;
         body.components.push(element);
     }
     for i in instances {
@@ -887,19 +877,17 @@ fn read_body(
     Ok(body)
 }
 
-/// `value` read as a `T`; with `strict`, a key it doesn't know is an error.
-fn read_checked<T>(value: toml::Value, strict: bool) -> Result<T, String>
+/// `value` read as a `T`, where a key it doesn't know is an error.
+fn read_checked<T>(value: toml::Value) -> Result<T, String>
 where
     T: serde::de::DeserializeOwned + serde::Serialize,
 {
-    let written = strict.then(|| value.clone());
+    let written = value.clone();
     let read: T = value
         .try_into()
         .map_err(|e: toml::de::Error| format!("doesn't read: {}", e.message()))?;
-    if let Some(written) = written {
-        let back = serde_json::to_value(&read).map_err(|e| e.to_string())?;
-        unknown_field(&written, &back, &mut Vec::new())?;
-    }
+    let back = serde_json::to_value(&read).map_err(|e| e.to_string())?;
+    unknown_field(&written, &back, &mut Vec::new())?;
     Ok(read)
 }
 

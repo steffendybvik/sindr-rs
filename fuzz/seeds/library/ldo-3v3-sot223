@@ -1,5 +1,5 @@
 # A made-up fixed 3.3 V regulator in SOT-223: its tab is a second VOUT pin.
-format = "1.0"
+format = "0.1"
 
 [part]
 name = "LDO-3V3-SOT223"

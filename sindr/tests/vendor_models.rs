@@ -1,4 +1,4 @@
-//! A part variant that is a vendor's SPICE model by reference (SIN-305):
+//! A part variant that is a vendor's SPICE model by reference:
 //! the model file is found when placed, never kept in the library.
 
 #![cfg(all(feature = "library", feature = "spice"))]
@@ -24,7 +24,7 @@ Rth th 0 1k
 fn part(pins: &str) -> String {
     format!(
         r#"
-format = "1.0"
+format = "0.1"
 [part]
 name = "BUF1"
 pins = ["OUT", "IN-", "IN+", "V+", "V-", "nc"]

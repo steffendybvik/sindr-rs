@@ -12,7 +12,7 @@ use sindr::{check_ratings, solve_op, Circuit, CircuitElement};
 
 /// A resistor whose value an instance sets.
 const RESISTOR: &str = r#"
-format = "1.0"
+format = "0.1"
 
 [part]
 name = "R-0603"
@@ -31,7 +31,7 @@ resistance = "{r}"
 
 /// A 3.3 V regulator board: the regulator, and a bleeder from the part above.
 const BOARD: &str = r#"
-format = "1.0"
+format = "0.1"
 
 [module]
 name = "LDO-BOARD"

@@ -519,7 +519,7 @@ The simulator ignores `Part` data, except `Part::thermal`, which heats the part'
 A part (a real component) or a module (a board of parts) is a block described in a TOML file: its pins, what an instance may set, its ratings, and what it is made of.
 
 ```toml
-format = "1.0"
+format = "0.1"
 
 [part]                    # or [module]
 name = "R-0603"
@@ -545,7 +545,7 @@ circuit.place(&library, Instance::new("R1", "R-0603", ["in", "out"]).with_param(
 let report = check_ratings(&circuit, &solve_op(&circuit)?)?;
 ```
 
-`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. The file format is in the `sindr::library` docs; `cargo run --example part_library` is a worked example.
+`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. A pin left open is `"~"`. The file format is in the `sindr::library` docs. It is experimental, so a later release may change it; `cargo run --example part_library` is a worked example.
 
 ## Reading results
 
