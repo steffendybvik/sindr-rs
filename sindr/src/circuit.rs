@@ -827,7 +827,8 @@ impl Circuit {
         self.instances.is_empty()
     }
 
-    /// Every net named at the top level: component and instance nodes plus
+    /// Every net named at the top level: component and instance nodes (by
+    /// position or by pin name, [`OPEN_PIN`](crate::OPEN_PIN) left out) plus
     /// ground, sorted and without repeats. Nets local to block instances
     /// show up only after [`flatten`](Self::flatten).
     pub fn nets(&self) -> Vec<&str> {
@@ -840,7 +841,9 @@ impl Circuit {
             .chain(
                 self.instances
                     .iter()
-                    .flat_map(|i| i.nodes.iter().map(String::as_str)),
+                    .flat_map(|i| i.nodes.iter().chain(i.nets.values()))
+                    .map(String::as_str)
+                    .filter(|n| *n != crate::design::OPEN_PIN),
             )
             .collect();
         nets.sort_unstable();

@@ -221,3 +221,196 @@ fn model_files_are_found_in_a_folder_and_not_above_it() {
     assert!(err.to_string().contains("isn't found"), "{err}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A part whose `vendor` variant's model declares `.global vdd`, and a
+/// module with a net of its own named `vdd`.
+const GLOBAL_PART: &str = r#"
+format = "0.1"
+[part]
+name = "GP"
+pins = ["A", "B"]
+default_variant = "ideal"
+[variants.ideal]
+[[variants.ideal.body]]
+type = "resistor"
+id = "R"
+nodes = ["A", "B"]
+resistance = 1000.0
+[variants.vendor]
+subckt = { file = "g.lib", name = "X", pins = ["A", "B"] }
+"#;
+
+const OWN_VDD: &str = r#"
+format = "0.1"
+[module]
+name = "OWN"
+pins = ["A", "B"]
+[[body]]
+type = "resistor"
+id = "R1"
+nodes = ["A", "vdd"]
+resistance = 1000.0
+[[body]]
+type = "resistor"
+id = "R2"
+nodes = ["vdd", "B"]
+resistance = 1000.0
+"#;
+
+fn global_library() -> Library {
+    let mut lib = Library::new().with_model_resolver(|f| {
+        (f == "g.lib").then(|| {
+            ".global vdd\n.subckt X a b\nR1 a vdd 1k\nR2 vdd b 1k\nZ9 a b b foo\n.ends\n"
+                .to_string()
+        })
+    });
+    lib.load_str(GLOBAL_PART).unwrap();
+    lib.load_str(OWN_VDD).unwrap();
+    lib
+}
+
+fn one_volt() -> Circuit {
+    Circuit::new(
+        "gnd",
+        vec![VoltageSource::dc("V1", ["in", "gnd"], 1.0).into()],
+    )
+}
+
+#[test]
+fn a_global_from_an_earlier_model_refuses_a_later_block_with_that_net() {
+    let lib = global_library();
+    let mut c = one_volt();
+    c.place(
+        &lib,
+        Instance::new("U1", "GP", ["in", "gnd"]).with_variant("vendor"),
+    )
+    .unwrap();
+    let before = c.clone();
+    let err = c
+        .place(&lib, Instance::new("M1", "OWN", ["in", "gnd"]))
+        .unwrap_err();
+    assert!(
+        matches!(&err, LibraryError::Model { reason, .. } if reason.contains("`.global vdd`") && reason.contains("`OWN`")),
+        "{err}"
+    );
+    assert_eq!(
+        c, before,
+        "a refused placement leaves the circuit as it was"
+    );
+    // The same part's vendor model again means the same shared net.
+    c.place(
+        &lib,
+        Instance::new("U2", "GP", ["in", "gnd"]).with_variant("vendor"),
+    )
+    .unwrap();
+    // As does the ideal variant, though the circuit has its vendor model read.
+    c.place(&lib, Instance::new("U3", "GP", ["in", "gnd"]))
+        .unwrap();
+}
+
+#[test]
+fn an_unpicked_vendor_model_is_not_read() {
+    let lib = global_library();
+    let mut c = one_volt();
+    c.place(&lib, Instance::new("M1", "OWN", ["in", "gnd"]))
+        .unwrap();
+    // GP's `vendor` model has `.global vdd` and a line sindr skips, but
+    // `ideal` is picked: no conflict and no warning.
+    let warnings = c
+        .place(&lib, Instance::new("U1", "GP", ["in", "gnd"]))
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(c.globals.is_empty());
+    assert!(c.blocks["GP"].variants["vendor"].components.is_empty());
+    // Picking it later reads it then, and refuses the clash.
+    let err = c
+        .place(
+            &lib,
+            Instance::new("U2", "GP", ["in", "gnd"]).with_variant("vendor"),
+        )
+        .unwrap_err();
+    assert!(matches!(err, LibraryError::Model { .. }), "{err}");
+}
+
+#[test]
+fn a_missing_model_inside_a_module_is_refused_when_placed() {
+    let mut lib = Library::new();
+    lib.load_str(
+        r#"
+format = "0.1"
+[part]
+name = "P"
+pins = ["A", "B"]
+default_variant = "vendor"
+[variants.ideal]
+[[variants.ideal.body]]
+type = "resistor"
+id = "R"
+nodes = ["A", "B"]
+resistance = 1000.0
+[variants.vendor]
+subckt = { file = "missing.lib", name = "X", pins = ["A", "B"] }
+"#,
+    )
+    .unwrap();
+    lib.load_str(
+        r#"
+format = "0.1"
+[module]
+name = "M"
+pins = ["A", "B"]
+[[instances]]
+id = "U1"
+block = "P"
+nodes = ["A", "B"]
+"#,
+    )
+    .unwrap();
+    let mut c = one_volt();
+    let err = c
+        .place(&lib, Instance::new("M1", "M", ["in", "gnd"]))
+        .unwrap_err();
+    assert!(
+        matches!(&err, LibraryError::Model { name, variant, .. } if name == "P" && variant == "vendor"),
+        "{err}"
+    );
+    assert!(c.instances.is_empty() && c.blocks.is_empty());
+}
+
+#[test]
+fn a_vendor_model_s_own_subckts_are_named_inside_the_part() {
+    let mut lib = Library::new().with_model_resolver(|f| {
+        (f == "n.lib").then(|| {
+            ".subckt half a b\nR1 a b 1k\n.ends\n\
+             .subckt X a b\nXH1 a m half\nXH2 m b half\n.ends\n"
+                .to_string()
+        })
+    });
+    lib.load_str(
+        r#"
+format = "0.1"
+[part]
+name = "NP"
+pins = ["A", "B"]
+[variants.vendor]
+subckt = { file = "n.lib", name = "X", pins = ["A", "B"] }
+"#,
+    )
+    .unwrap();
+    let mut c = one_volt();
+    c.place(
+        &lib,
+        Instance::new("U1", "NP", ["in", "gnd"]).with_variant("vendor"),
+    )
+    .unwrap();
+    let inner: Vec<_> = c.blocks["NP"].variants["vendor"]
+        .instances
+        .iter()
+        .map(|i| i.block.as_str())
+        .collect();
+    assert_eq!(inner, ["NP:vendor:half", "NP:vendor:half"]);
+    assert!(c.blocks.contains_key("NP:vendor:half"));
+    let op = solve_op(&c).unwrap();
+    // 2 kΩ across 1 V.
+    assert!((op.current("V1").unwrap() + 0.5e-3).abs() < 1e-9);
+}
