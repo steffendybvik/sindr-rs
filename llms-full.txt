@@ -5938,8 +5938,9 @@ impl Circuit {
     /// `true` when there are no instances to expand.
     pub fn is_flat(&self) -> bool { … }
 
-    /// Every net named at the top level: component and instance nodes plus
-    /// ground, sorted and without repeats. Nets local to block instances
+    /// Every net named at the top level: component and instance nodes (by
+    /// position or by pin name, a part's [`OPEN_PIN`](crate::OPEN_PIN) left
+    /// out) plus ground, sorted and without repeats. Nets local to block instances
     /// show up only after [`flatten`](Self::flatten).
     pub fn nets(&self) -> Vec<&str> { … }
 
@@ -11428,9 +11429,15 @@ impl Circuit {
     /// and adds the instance. The circuit then needs no library to solve.
     /// A block the circuit already has, the same as the library's, is kept.
     ///
-    /// Returns what was left out of the vendor models it read: lines sindr
-    /// doesn't take, and elements outside any `.subckt`. A model with a
-    /// warning may not behave as its vendor means it to. A model's
+    /// It reads the vendor models of the variants the instance, and every
+    /// instance inside it, picks; another variant's model is read when an
+    /// instance picks it. Switch a placed instance to a vendor variant by
+    /// placing it again: set its [`variant`](Instance::variant) by hand to one
+    /// not read yet, and flattening it is
+    /// [`DesignError::ModelNotLoaded`](crate::DesignError::ModelNotLoaded).
+    /// Returns what was left out of the models it read:
+    /// lines sindr doesn't take, and elements outside any `.subckt`. A model
+    /// with a warning may not behave as its vendor means it to. A model's
     /// `.global` nets become the circuit's.
     ///
     /// # Errors
@@ -11438,9 +11445,9 @@ impl Circuit {
     /// [`LibraryError::Unknown`] for a block the library doesn't have, here
     /// or anywhere inside, and [`LibraryError::Conflict`] for one the
     /// circuit already has with different content, and
-    /// [`LibraryError::Model`] for a vendor model that can't be read, or
-    /// whose `.global` net another block has as a net of its own. The
-    /// circuit is then left as it was.
+    /// [`LibraryError::Model`] for a picked vendor model that can't be read,
+    /// or a `.global` net, this model's or one the circuit has, that another
+    /// block has as a net of its own. The circuit is then left as it was.
     pub fn place(
         &mut self,
         library: &Library,
@@ -11499,7 +11506,11 @@ its `power` checked on its whole dissipation and its `tj_max` on its
 junction; its other ratings name no element, so they are unverified. A
 placed part whose data gives nothing to check is reported once,
 unverified. Dissipation leaves out ideal capacitors, inductors and
-transformers, which store energy and give it back.
+transformers, which store energy and give it back. A part's dissipation,
+for its power limit and its self-heating, is the power entering its
+pins: what a source inside the part passes on to a load inside it isn't
+counted, as a vendor macromodel's controlled sources need. A part that
+holds a real energy source, such as a battery, reads low.
 
 Check the design itself, not [`Circuit::flatten`]'s copy of it: the flat
 circuit doesn't say which nets a part's pins are on, so a voltage limit

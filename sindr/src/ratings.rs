@@ -46,7 +46,11 @@
 //! junction; its other ratings name no element, so they are unverified. A
 //! placed part whose data gives nothing to check is reported once,
 //! unverified. Dissipation leaves out ideal capacitors, inductors and
-//! transformers, which store energy and give it back.
+//! transformers, which store energy and give it back. A part's dissipation,
+//! for its power limit and its self-heating, is the power entering its
+//! pins: what a source inside the part passes on to a load inside it isn't
+//! counted, as a vendor macromodel's controlled sources need. A part that
+//! holds a real energy source, such as a battery, reads low.
 //!
 //! Check the design itself, not [`Circuit::flatten`]'s copy of it: the flat
 //! circuit doesn't say which nets a part's pins are on, so a voltage limit

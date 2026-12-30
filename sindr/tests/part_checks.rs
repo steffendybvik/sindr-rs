@@ -735,10 +735,12 @@ subckt = { file = "m.lib", name = "X", pins = ["A", "B"] }
         c.place(&library(&text), vendor("U3")).unwrap();
         let op = solve_op(&c).unwrap();
         assert!((op.current("V1").unwrap().abs() - 0.02).abs() < 1e-9);
-        // A model that changed is a different part.
+        // A model that changed is a different part once it is picked; one
+        // not picked isn't read.
         let other = library(&text)
             .with_model_resolver(|_| Some(".subckt X a b\nR1 a b 3k\n.ends\n".into()));
-        let conflict = c.place(&other, own("U4"));
+        c.place(&other, own("U4")).unwrap();
+        let conflict = c.place(&other, vendor("U5"));
         assert!(matches!(conflict, Err(LibraryError::Conflict(_))));
     }
 

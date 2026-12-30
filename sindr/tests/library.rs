@@ -1390,3 +1390,118 @@ fn bad_kinds_are_refused() {
     let circular = "format = \"0.1\"\n[part]\nname = \"P\"\npins = [\"A\"]\n[derived]\na = \"{b}\"\nb = \"{a}\"\n";
     assert!(lib.load_str(circular).is_err());
 }
+
+const TWO_PIN: &str = r#"
+format = "0.1"
+[part]
+name = "RP"
+pins = ["1", "2"]
+[params]
+r = { default = 1000.0 }
+[[body]]
+type = "resistor"
+id = "R"
+nodes = ["1", "2"]
+resistance = "{r}"
+"#;
+
+#[test]
+fn nets_wired_by_pin_name_are_the_circuit_s() {
+    let mut lib = Library::new();
+    lib.load_str(TWO_PIN).unwrap();
+    let mut c = Circuit::new("gnd", vec![supply("V1", "in", 1.0)]);
+    c.place(
+        &lib,
+        Instance::named("R1", "RP", [("1", "in"), ("2", "mid")]),
+    )
+    .unwrap();
+    c.place(
+        &lib,
+        Instance::named("R2", "RP", [("1", "mid"), ("2", "~")]),
+    )
+    .unwrap();
+    c.place(
+        &lib,
+        Instance::named("R3", "RP", [("1", "mid"), ("2", "gnd")]),
+    )
+    .unwrap();
+    assert_eq!(c.nets(), ["gnd", "in", "mid"], "an open pin is no net");
+    assert!(c.node_id("mid").is_ok());
+    assert!(c.node_id("~").is_err());
+    let op = solve_op(&c).unwrap();
+    assert!((op.voltage("mid").unwrap() - 0.5).abs() < 1e-6);
+    #[cfg(feature = "spice")]
+    {
+        let deck = sindr::spice::to_netlist(&c, "t").unwrap();
+        let back = sindr::spice::parse_str(&deck).unwrap();
+        let again = solve_op(&back.circuit).unwrap();
+        assert!((again.voltage("mid").unwrap() - 0.5).abs() < 1e-6, "{deck}");
+    }
+}
+
+#[test]
+fn a_module_places_an_instance_only_when_its_condition_holds() {
+    let mut lib = Library::new();
+    lib.load_str(TWO_PIN).unwrap();
+    lib.load_str(
+        r#"
+format = "0.1"
+[module]
+name = "PAIR"
+pins = ["A", "B"]
+[params]
+both = { default = true }
+[[instances]]
+id = "R1"
+block = "RP"
+nodes = ["A", "B"]
+[[instances]]
+id = "R2"
+block = "RP"
+nodes = ["A", "B"]
+when = "{both}"
+"#,
+    )
+    .unwrap();
+    let current = |x: Instance| {
+        let mut c = Circuit::new("gnd", vec![supply("V1", "in", 1.0)]);
+        c.place(&lib, x).unwrap();
+        -solve_op(&c).unwrap().current("V1").unwrap()
+    };
+    let pair = || Instance::new("X1", "PAIR", ["in", "gnd"]);
+    assert!((current(pair()) - 2e-3).abs() < 1e-9);
+    assert!((current(pair().with_param_expr("both", "0")) - 1e-3).abs() < 1e-9);
+}
+
+#[test]
+fn a_string_starting_with_a_brace_is_written_twice() {
+    let mut lib = Library::new();
+    lib.load_str(
+        r#"
+format = "0.1"
+[part]
+name = "BR"
+pins = ["1", "2"]
+[[body]]
+type = "resistor"
+id = "{{R}"
+nodes = ["1", "2"]
+resistance = 1000.0
+"#,
+    )
+    .unwrap();
+    let body = &lib.get("BR").unwrap().components;
+    assert_eq!(body[0].id(), "{R}");
+    assert!(lib.get("BR").unwrap().bindings.is_empty());
+}
+
+#[cfg(feature = "spice")]
+#[test]
+fn a_subckt_net_named_like_an_open_pin_is_a_net() {
+    let deck =
+        "t\nV1 out 0 1\nX1 ~ out 0 sub\n.subckt sub a b c\nR1 a b 1k\nR2 a c 1k\n.ends\n.end\n";
+    let c = sindr::spice::parse_str(deck).unwrap().circuit;
+    assert!(c.nets().contains(&"~"), "{:?}", c.nets());
+    assert!(c.node_id("~").is_ok());
+    assert!((solve_op(&c).unwrap().voltage("~").unwrap() - 0.5).abs() < 1e-6);
+}

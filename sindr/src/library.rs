@@ -85,7 +85,7 @@
 //! [`Circuit::place`] an instance: the block, and any it places, are copied
 //! into the circuit, which then stands on its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1001,9 +1001,15 @@ impl Circuit {
     /// and adds the instance. The circuit then needs no library to solve.
     /// A block the circuit already has, the same as the library's, is kept.
     ///
-    /// Returns what was left out of the vendor models it read: lines sindr
-    /// doesn't take, and elements outside any `.subckt`. A model with a
-    /// warning may not behave as its vendor means it to. A model's
+    /// It reads the vendor models of the variants the instance, and every
+    /// instance inside it, picks; another variant's model is read when an
+    /// instance picks it. Switch a placed instance to a vendor variant by
+    /// placing it again: set its [`variant`](Instance::variant) by hand to one
+    /// not read yet, and flattening it is
+    /// [`DesignError::ModelNotLoaded`](crate::DesignError::ModelNotLoaded).
+    /// Returns what was left out of the models it read:
+    /// lines sindr doesn't take, and elements outside any `.subckt`. A model
+    /// with a warning may not behave as its vendor means it to. A model's
     /// `.global` nets become the circuit's.
     ///
     /// # Errors
@@ -1011,74 +1017,100 @@ impl Circuit {
     /// [`LibraryError::Unknown`] for a block the library doesn't have, here
     /// or anywhere inside, and [`LibraryError::Conflict`] for one the
     /// circuit already has with different content, and
-    /// [`LibraryError::Model`] for a vendor model that can't be read, or
-    /// whose `.global` net another block has as a net of its own. The
-    /// circuit is then left as it was.
+    /// [`LibraryError::Model`] for a picked vendor model that can't be read,
+    /// or a `.global` net, this model's or one the circuit has, that another
+    /// block has as a net of its own. The circuit is then left as it was.
     pub fn place(
         &mut self,
         library: &Library,
         instance: Instance,
     ) -> Result<Vec<ImportWarning>, LibraryError> {
+        // Every block it can reach, whole, since a variant not picked now
+        // can be picked later.
         let mut needed: BTreeMap<String, Block> = BTreeMap::new();
-        let mut models: BTreeMap<String, Block> = BTreeMap::new();
-        let mut globals: Vec<ModelGlobal> = Vec::new();
-        let mut warnings = Vec::new();
-        let mut unread: BTreeMap<(String, String), String> = BTreeMap::new();
         let mut todo = vec![instance.block.clone()];
         while let Some(name) = todo.pop() {
             if needed.contains_key(&name) {
                 continue;
             }
-            let mut block = library
+            let block = library
                 .get(&name)
                 .ok_or_else(|| LibraryError::Unknown(name.clone()))?
                 .clone();
             todo.extend(block.instances.iter().map(|i| i.block.clone()));
-            for (vname, v) in &mut block.variants {
+            for v in block.variants.values() {
                 todo.extend(v.instances.iter().map(|i| i.block.clone()));
-                let Some(m) = v.model_ref.clone() else {
-                    continue;
-                };
-                if !(v.components.is_empty() && v.instances.is_empty()) {
-                    continue;
-                }
-                match self.read_model(library, &name, vname, &m, &v.ports) {
-                    Ok(read) => {
-                        v.components = read.components;
-                        v.instances = read.instances;
-                        models.extend(read.blocks);
-                        globals.extend(read.globals.into_iter().map(|net| ModelGlobal {
-                            block: name.clone(),
-                            variant: vname.clone(),
-                            net,
-                        }));
-                        warnings.extend(read.warnings.into_iter().map(|w| ImportWarning {
-                            component: instance.id.clone(),
-                            message: format!("`{name}` variant `{vname}`: {w}"),
-                        }));
-                    }
-                    Err(reason) => {
-                        unread.insert((name.clone(), vname.clone()), reason);
-                    }
-                }
             }
             needed.insert(name, block);
         }
-        let top = &needed[&instance.block];
-        let picked = top.picked_variant(&instance).to_string();
-        // Read when an earlier instance was placed is as good as read now.
-        let loaded = self
-            .blocks
-            .get(&instance.block)
-            .and_then(|b| b.variant(&picked))
-            .is_some_and(|v| !v.is_unloaded());
-        let reason = unread.remove(&(instance.block.clone(), picked.clone()));
-        if let Some(reason) = reason.filter(|_| !loaded) {
-            return Err(LibraryError::Model {
-                name: instance.block.clone(),
-                variant: picked,
-                reason,
-            });
+        // The variants its instance tree picks: only their vendor models
+        // are read, and one that can't be is an error wherever it sits.
+        let mut picks: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut stack = vec![instance.clone()];
+        while let Some(i) = stack.pop() {
+            // A model's own `.subckt` blocks aren't in the library.
+            let Some(block) = needed.get(&i.block) else {
+                continue;
+            };
+            let vname = block.picked_variant(&i).to_string();
+            if !picks.insert((i.block.clone(), vname.clone())) {
+                continue;
+            }
+            // A named variant replaces the block's own body.
+            match block.variants.get(&vname) {
+                Some(v) => stack.extend(v.instances.iter().cloned()),
+                None => stack.extend(block.instances.iter().cloned()),
+            }
+        }
+        let top_variant = needed[&instance.block]
+            .picked_variant(&instance)
+            .to_string();
+        let mut models: BTreeMap<String, Block> = BTreeMap::new();
+        let mut globals: Vec<ModelGlobal> = Vec::new();
+        let mut warnings = Vec::new();
+        for (name, vname) in &picks {
+            let Some(v) = needed.get_mut(name).and_then(|b| b.variants.get_mut(vname)) else {
+                continue;
+            };
+            let Some(m) = v
+                .model_ref
+                .clone()
+                .filter(|_| v.components.is_empty() && v.instances.is_empty())
+            else {
+                continue;
+            };
+            match self.read_model(library, name, vname, &m, &v.ports) {
+                Ok(read) => {
+                    v.components = read.components;
+                    v.instances = read.instances;
+                    models.extend(read.blocks);
+                    globals.extend(read.globals.into_iter().map(|net| ModelGlobal {
+                        block: name.to_string(),
+                        variant: vname.to_string(),
+                        net,
+                    }));
+                    warnings.extend(read.warnings.into_iter().map(|w| ImportWarning {
+                        component: instance.id.clone(),
+                        message: format!("`{name}` variant `{vname}`: {w}"),
+                    }));
+                }
+                Err(reason) => {
+                    // Read when an earlier instance was placed is as good
+                    // as read now.
+                    let loaded = self
+                        .blocks
+                        .get(name)
+                        .and_then(|b| b.variants.get(vname))
+                        .is_some_and(|v| !(v.components.is_empty() && v.instances.is_empty()));
+                    if !loaded {
+                        return Err(LibraryError::Model {
+                            name: name.clone(),
+                            variant: vname.clone(),
+                            reason,
+                        });
+                    }
+                }
+            }
         }
         let mut placed: BTreeMap<String, Block> = BTreeMap::new();
         for (name, mut block) in needed.into_iter().chain(models) {
@@ -1093,6 +1125,28 @@ impl Circuit {
                 }
             }
             placed.insert(name, block);
+        }
+        // The circuit's own globals, against the blocks this adds: those it
+        // has were checked when they came, and a model read into one renames
+        // its own nets away from them.
+        for net in &self.globals {
+            let old = ModelGlobal {
+                block: String::new(),
+                variant: String::new(),
+                net: net.clone(),
+            };
+            let fresh = placed.iter().filter(|(n, _)| !self.blocks.contains_key(*n));
+            for (name, block) in fresh {
+                if old.joins(name, block, &globals) {
+                    return Err(LibraryError::Model {
+                        name: instance.block.clone(),
+                        variant: top_variant.clone(),
+                        reason: format!(
+                            "the circuit's `.global {net}` would join the net `{net}` inside `{name}`"
+                        ),
+                    });
+                }
+            }
         }
         globals.retain(|g| !self.globals.contains(&g.net));
         let kept = self.blocks.iter().filter(|(n, _)| !placed.contains_key(*n));
