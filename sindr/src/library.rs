@@ -94,7 +94,7 @@ use serde::Deserialize;
 use crate::circuit::{Circuit, CircuitElement};
 use crate::design::{
     check_params, Binding, Block, BlockParam, Instance, Limit, LimitKind, ModelRef, ModelSource,
-    ParamValue, Part, PartBinding, Pin, Provenance, Ratings, Resolved, Scope, Variant,
+    ParamValue, Part, PartBinding, Pin, PinKind, Provenance, Ratings, Resolved, Scope, Variant,
 };
 use crate::import::ImportWarning;
 
@@ -203,17 +203,25 @@ struct File {
 #[serde(untagged)]
 enum PinFile {
     Name(String),
-    Full(Pin),
+    Full(PinTable),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinTable {
+    name: String,
+    #[serde(default)]
+    numbers: Vec<String>,
+    #[serde(default, rename = "type")]
+    kind: PinKind,
 }
 
 impl PinFile {
-    fn into_pin(self) -> Pin {
+    /// The pin's name, and its data when the file gave any.
+    fn into_pin(self) -> (String, Option<Pin>) {
         match self {
-            PinFile::Name(name) => Pin {
-                name,
-                ..Pin::default()
-            },
-            PinFile::Full(pin) => pin,
+            PinFile::Name(name) => (name, None),
+            PinFile::Full(t) => (t.name, Some(Pin::new(t.numbers, t.kind))),
         }
     }
 }
@@ -400,21 +408,22 @@ impl Library {
         }
         // Names alone (`pins = ["A", "K"]`) are ports, not physical pins.
         let physical = header.pins.iter().any(|p| matches!(p, PinFile::Full(_)));
-        let pins: Vec<Pin> = header.pins.into_iter().map(PinFile::into_pin).collect();
-        let mut names = std::collections::HashSet::new();
+        let mut ports = Vec::new();
+        let mut pins = BTreeMap::new();
         let mut numbers = std::collections::HashSet::new();
-        for pin in &pins {
-            if pin.name.is_empty() || !names.insert(pin.name.as_str()) {
-                return Err(invalid(format!(
-                    "pin `{}` is empty or named twice",
-                    pin.name
-                )));
+        for (name, pin) in header.pins.into_iter().map(PinFile::into_pin) {
+            if name.is_empty() || ports.contains(&name) {
+                return Err(invalid(format!("pin `{name}` is empty or named twice")));
             }
-            if let Some(n) = pin.numbers.iter().find(|n| !numbers.insert(n.as_str())) {
+            let pin = pin.unwrap_or_default();
+            if let Some(n) = pin.numbers.iter().find(|n| !numbers.insert((*n).clone())) {
                 return Err(invalid(format!("pin number `{n}` is on two pins")));
             }
+            if physical {
+                pins.insert(name.clone(), pin);
+            }
+            ports.push(name);
         }
-        let ports: Vec<String> = pins.iter().map(|p| p.name.clone()).collect();
         let mut limits = Vec::new();
         for l in header.limits {
             let mut limit = match l.kind {
@@ -593,7 +602,7 @@ impl Library {
                 fields,
                 ratings,
                 thermal,
-                pins: if physical { pins } else { Vec::new() },
+                pins,
                 limits,
                 ..Part::default()
             }),
@@ -769,7 +778,25 @@ fn read_body(
     defaults: &Scope,
 ) -> Result<Variant, String> {
     let mut body = Variant::default();
-    for (id, part) in parts {
+    for (id, mut part) in parts {
+        // A file lists pins as the header does; a `Part` keys them by name.
+        if let Some(list) = part.get_mut("pins").and_then(toml::Value::as_array_mut) {
+            let mut by_name = toml::Table::new();
+            for pin in std::mem::take(list) {
+                let (name, rest) = match pin {
+                    toml::Value::String(name) => (name, toml::Table::new()),
+                    toml::Value::Table(mut t) => match t.remove("name") {
+                        Some(toml::Value::String(name)) => (name, t),
+                        _ => return Err(format!("[parts.{id}] has a pin with no name")),
+                    },
+                    _ => return Err(format!("[parts.{id}] has a pin that isn't a name or table")),
+                };
+                if by_name.insert(name.clone(), rest.into()).is_some() {
+                    return Err(format!("[parts.{id}] names pin `{name}` twice"));
+                }
+            }
+            part["pins"] = by_name.into();
+        }
         let part = read_checked(part).map_err(|e| format!("[parts.{id}] {e}"))?;
         body.parts.insert(id, part);
     }

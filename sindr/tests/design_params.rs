@@ -71,8 +71,8 @@ fn builders_make_the_declarations_they_say() {
     let c = BlockParam::choice("a", ["a", "b"]);
     assert_eq!(c.default, expr("a"));
     assert_eq!(c.choices, ["a", "b"]);
-    let p = Pin::new("VOUT", ["2", "4"], PinKind::Passive);
-    assert_eq!((p.name.as_str(), p.numbers.len()), ("VOUT", 2));
+    let p = Pin::new(["2", "4"], PinKind::Passive);
+    assert_eq!(p.numbers.len(), 2);
 }
 
 #[test]

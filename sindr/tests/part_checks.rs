@@ -485,7 +485,7 @@ pins = [{ name = "A", numbers = ["1"] }]"#;
     assert_eq!(part.pins.len(), 1);
     let numbered = one(r#"[{ name = "A", numbers = ["7"] }, "B"]"#, "", rest);
     let own = across(10.0, &numbered).flatten().unwrap();
-    assert_eq!(own.parts["U1"].pins[0].numbers, ["7"]);
+    assert_eq!(own.parts["U1"].pins["A"].numbers, ["7"]);
     let op = solve_op(&c).unwrap();
     assert!((op.junction_temperatures["U1"] - 310.15).abs() < 1e-6);
     let r = check_ratings(&c, &op).unwrap();
@@ -783,5 +783,40 @@ subckt = { file = "m.lib", name = "REG", pins = ["IN", "OUT", "~"] }
             );
             assert!((op.voltage("sub").unwrap() - 5.0).abs() < 1e-6, "{ground}");
         }
+    }
+}
+
+#[test]
+fn a_part_pin_is_one_of_the_block_s_ports() {
+    let mut c = across(10.0, &one(AB, "", ""));
+    let block = c.blocks.get_mut("P").unwrap();
+    block
+        .part
+        .get_or_insert_with(Part::default)
+        .pins
+        .insert("C".into(), sindr::Pin::default());
+    assert_eq!(
+        c.flatten().unwrap_err(),
+        sindr::DesignError::UnknownPin {
+            block: "P".into(),
+            pin: "C".into()
+        }
+    );
+}
+
+#[test]
+fn a_parts_table_lists_its_pins_as_the_header_does() {
+    let pins = |list: &str| one(AB, "", &format!("[parts.R]\npins = {list}"));
+    let own = across(10.0, &pins(r#"["1", { name = "2", numbers = ["9"] }]"#))
+        .flatten()
+        .unwrap();
+    assert_eq!(own.parts["U1"].pins["2"].numbers, ["9"]);
+    for (list, why) in [
+        (r#"["1", "1"]"#, "twice"),
+        (r#"[{ numbers = ["1"] }]"#, "no name"),
+        ("[1]", "isn't a name"),
+    ] {
+        let err = Library::new().load_str(&pins(list)).unwrap_err();
+        assert!(err.to_string().contains(why), "{list}: {err}");
     }
 }

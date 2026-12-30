@@ -595,7 +595,7 @@ fn load_dir_doesnt_loop_on_a_symlink_back_up() {
 fn a_tab_is_a_second_number_on_its_pin_and_instances_bind_by_name() {
     let lib = library();
     let part = lib.get("LDO-3V3-SOT223").unwrap().part.as_ref().unwrap();
-    let vout = part.pins.iter().find(|p| p.name == "VOUT").unwrap();
+    let vout = &part.pins["VOUT"];
     assert_eq!(vout.numbers, ["2", "4"]);
     assert_eq!(vout.kind, sindr::PinKind::PowerOut);
     // By name, in any order: what an editor has.
@@ -660,8 +660,8 @@ fn a_pin_keeps_its_type_without_a_number() {
     .unwrap();
     let pins = &lib.get("P").unwrap().part.as_ref().unwrap().pins;
     assert_eq!(pins.len(), 2);
-    assert_eq!(pins[0].kind, sindr::PinKind::PowerIn);
-    assert_eq!(pins[1].kind, sindr::PinKind::Passive);
+    assert_eq!(pins["1"].kind, sindr::PinKind::PowerIn);
+    assert_eq!(pins["2"].kind, sindr::PinKind::Passive);
 }
 
 /// A board with a spare GPIO: nothing outside is on the open pin, and what

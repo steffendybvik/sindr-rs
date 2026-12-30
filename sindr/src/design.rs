@@ -222,11 +222,10 @@ impl Block {
 
     /// Whether the block is a part whose pin `port` isn't connected inside.
     fn is_no_connect(&self, port: &str) -> bool {
-        self.part.as_ref().is_some_and(|part| {
-            part.pins
-                .iter()
-                .any(|p| p.name == port && p.kind == PinKind::NoConnect)
-        })
+        self.part
+            .as_ref()
+            .and_then(|part| part.pins.get(port))
+            .is_some_and(|p| p.kind == PinKind::NoConnect)
     }
 
     /// The name of the variant `instance` picks: its own choice, else the
@@ -747,14 +746,15 @@ pub struct Part {
     /// the power it dissipates; see [`Thermal`].
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub thermal: Option<Thermal>,
-    /// The part's physical pins: each a name (a port of its block), the
-    /// datasheet numbers that carry it (a tab and its pin, two GND
-    /// terminals) and its electrical type.
+    /// The part's physical pins, by the name of the block's
+    /// [port](Block::ports) each is: the datasheet numbers that carry it (a
+    /// tab and its pin, two GND terminals) and its electrical type. A name
+    /// that isn't a port is [`DesignError::UnknownPin`].
     #[cfg_attr(
         feature = "serde",
-        serde(default, skip_serializing_if = "Vec::is_empty")
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
-    pub pins: Vec<Pin>,
+    pub pins: BTreeMap<String, Pin>,
     /// Absolute maximums written against the part's pins, as an IC's or a
     /// module's datasheet writes them: a voltage between two pins, a
     /// current into one, the whole part's dissipation. Checked by
@@ -956,15 +956,13 @@ pub(crate) struct Placed {
     pub(crate) sense: HashMap<String, Option<String>>,
 }
 
-/// A physical pin of a part: [`Part::pins`].
+/// A physical pin of a part, by its port's name in [`Part::pins`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Pin {
-    /// Its name, as the datasheet gives it, and the block's port.
-    pub name: String,
     /// The package's pin numbers that carry it (`["2", "4"]` for a
     /// regulator's output and tab).
     #[cfg_attr(
@@ -978,14 +976,9 @@ pub struct Pin {
 }
 
 impl Pin {
-    /// Pin `name` on package pins `numbers`, of type `kind`.
-    pub fn new<S: Into<String>>(
-        name: impl Into<String>,
-        numbers: impl IntoIterator<Item = S>,
-        kind: PinKind,
-    ) -> Self {
+    /// A pin on package pins `numbers`, of type `kind`.
+    pub fn new<S: Into<String>>(numbers: impl IntoIterator<Item = S>, kind: PinKind) -> Self {
         Self {
-            name: name.into(),
             numbers: numbers.into_iter().map(Into::into).collect(),
             kind,
         }
@@ -1238,6 +1231,14 @@ pub enum DesignError {
         block: String,
         /// The missing variant.
         variant: String,
+    },
+    /// A block's part data has a pin that isn't one of the block's ports.
+    #[error("block `{block}` has part data for pin `{pin}`, which isn't one of its ports")]
+    UnknownPin {
+        /// The block.
+        block: String,
+        /// The pin.
+        pin: String,
     },
     /// An instance sets a parameter its block doesn't declare.
     #[error("instance `{instance}` sets `{param}`, which block `{block}` has no parameter for")]
@@ -2283,9 +2284,17 @@ fn join(path: &str, name: &str) -> String {
     }
 }
 
-/// Every body's primary is one of its elements, and given in every body or
-/// none, and no variant reuses the name of the block's own body.
+/// Every part pin is a port, every body's primary is one of its elements
+/// and given in every body or none, and no variant reuses the name of the
+/// block's own body.
 fn check_variants(name: &str, block: &Block) -> Result<(), DesignError> {
+    let pins = block.part.iter().flat_map(|p| p.pins.keys());
+    if let Some(pin) = pins.into_iter().find(|p| !block.ports.contains(p)) {
+        return Err(DesignError::UnknownPin {
+            block: name.to_string(),
+            pin: pin.clone(),
+        });
+    }
     // Just the block's own body: only its primary to check.
     if block.variants.is_empty() {
         return match block.body.primary.as_deref() {
