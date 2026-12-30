@@ -1003,7 +1003,11 @@ impl Circuit {
     ///
     /// It reads the vendor models of the variants the instance, and every
     /// instance inside it, picks; another variant's model is read when an
-    /// instance picks it. Returns what was left out of the models it read:
+    /// instance picks it. Switch a placed instance to a vendor variant by
+    /// placing it again: set its [`variant`](Instance::variant) by hand to one
+    /// not read yet, and flattening it is
+    /// [`DesignError::ModelNotLoaded`](crate::DesignError::ModelNotLoaded).
+    /// Returns what was left out of the models it read:
     /// lines sindr doesn't take, and elements outside any `.subckt`. A model
     /// with a warning may not behave as its vendor means it to. A model's
     /// `.global` nets become the circuit's.
@@ -1052,9 +1056,10 @@ impl Circuit {
             if !picks.insert((i.block.clone(), vname.clone())) {
                 continue;
             }
-            stack.extend(block.instances.iter().cloned());
-            if let Some(v) = block.variants.get(&vname) {
-                stack.extend(v.instances.iter().cloned());
+            // A named variant replaces the block's own body.
+            match block.variants.get(&vname) {
+                Some(v) => stack.extend(v.instances.iter().cloned()),
+                None => stack.extend(block.instances.iter().cloned()),
             }
         }
         let top_variant = needed[&instance.block]
@@ -1122,7 +1127,8 @@ impl Circuit {
             placed.insert(name, block);
         }
         // The circuit's own globals, against the blocks this adds: those it
-        // has were checked when they came.
+        // has were checked when they came, and a model read into one renames
+        // its own nets away from them.
         for net in &self.globals {
             let old = ModelGlobal {
                 block: String::new(),

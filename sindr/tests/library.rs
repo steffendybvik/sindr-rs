@@ -1494,3 +1494,14 @@ resistance = 1000.0
     assert_eq!(body[0].id(), "{R}");
     assert!(lib.get("BR").unwrap().bindings.is_empty());
 }
+
+#[cfg(feature = "spice")]
+#[test]
+fn a_subckt_net_named_like_an_open_pin_is_a_net() {
+    let deck =
+        "t\nV1 out 0 1\nX1 ~ out 0 sub\n.subckt sub a b c\nR1 a b 1k\nR2 a c 1k\n.ends\n.end\n";
+    let c = sindr::spice::parse_str(deck).unwrap().circuit;
+    assert!(c.nets().contains(&"~"), "{:?}", c.nets());
+    assert!(c.node_id("~").is_ok());
+    assert!((solve_op(&c).unwrap().voltage("~").unwrap() - 0.5).abs() < 1e-6);
+}

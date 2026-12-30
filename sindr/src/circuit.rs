@@ -828,8 +828,8 @@ impl Circuit {
     }
 
     /// Every net named at the top level: component and instance nodes (by
-    /// position or by pin name, [`OPEN_PIN`](crate::OPEN_PIN) left out) plus
-    /// ground, sorted and without repeats. Nets local to block instances
+    /// position or by pin name, a part's [`OPEN_PIN`](crate::OPEN_PIN) left
+    /// out) plus ground, sorted and without repeats. Nets local to block instances
     /// show up only after [`flatten`](Self::flatten).
     pub fn nets(&self) -> Vec<&str> {
         let mut nets: Vec<&str> = std::iter::once(self.ground_node.as_str())
@@ -841,9 +841,16 @@ impl Circuit {
             .chain(
                 self.instances
                     .iter()
-                    .flat_map(|i| i.nodes.iter().chain(i.nets.values()))
-                    .map(String::as_str)
-                    .filter(|n| *n != crate::design::OPEN_PIN),
+                    .flat_map(|i| {
+                        // `~` by position is a plain block's net, as in SPICE.
+                        let open = |n: &&String| *n == crate::design::OPEN_PIN;
+                        let part = self.blocks.get(&i.block).is_some_and(|b| b.part.is_some());
+                        i.nodes
+                            .iter()
+                            .filter(move |n| !(part && open(n)))
+                            .chain(i.nets.values().filter(move |n| !open(n)))
+                    })
+                    .map(String::as_str),
             )
             .collect();
         nets.sort_unstable();

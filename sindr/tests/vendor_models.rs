@@ -414,3 +414,109 @@ subckt = { file = "n.lib", name = "X", pins = ["A", "B"] }
     // 2 kΩ across 1 V.
     assert!((op.current("V1").unwrap() + 0.5e-3).abs() < 1e-9);
 }
+
+#[test]
+fn a_model_read_later_keeps_its_own_net_off_the_circuit_s_global() {
+    let mut lib = global_library();
+    lib.load_str(
+        r#"
+format = "0.1"
+[part]
+name = "Q"
+pins = ["A", "B"]
+default_variant = "ideal"
+[variants.ideal]
+[[variants.ideal.body]]
+type = "resistor"
+id = "R"
+nodes = ["A", "B"]
+resistance = 1000.0
+[variants.vendor]
+subckt = { file = "q.lib", name = "Y", pins = ["A", "B"] }
+"#,
+    )
+    .unwrap();
+    let lib = lib.with_model_resolver(|f| match f {
+        "g.lib" => Some(".global vdd\n.subckt X a b\nR1 a vdd 1k\nR2 vdd b 1k\n.ends\n".into()),
+        // `vdd` is this model's own net, not the global one.
+        "q.lib" => Some(".subckt Y a b\nR1 a vdd 1k\nR2 vdd b 1k\n.ends\n".into()),
+        _ => None,
+    });
+    let mut c = one_volt();
+    c.place(
+        &lib,
+        Instance::new("U1", "GP", ["in", "gnd"]).with_variant("vendor"),
+    )
+    .unwrap();
+    c.place(&lib, Instance::new("U2", "Q", ["in", "gnd"]))
+        .unwrap();
+    c.place(
+        &lib,
+        Instance::new("U3", "Q", ["in", "gnd"]).with_variant("vendor"),
+    )
+    .unwrap();
+    let nets: Vec<_> = c.blocks["Q"].variants["vendor"]
+        .components
+        .iter()
+        .flat_map(|e| {
+            e.nodes()
+                .iter()
+                .map(|n| n.as_str().to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(!nets.contains(&"vdd".to_string()), "{nets:?}");
+    // 2 kΩ, 1 kΩ and 2 kΩ in parallel across 1 V: no net shared between them.
+    let op = solve_op(&c).unwrap();
+    assert!((op.current("V1").unwrap() + 2e-3).abs() < 1e-9);
+}
+
+#[test]
+fn a_module_variant_reads_only_the_models_it_places() {
+    let mut lib = Library::new();
+    lib.load_str(
+        r#"
+format = "0.1"
+[part]
+name = "P"
+pins = ["A", "B"]
+default_variant = "vendor"
+[variants.ideal]
+[[variants.ideal.body]]
+type = "resistor"
+id = "R"
+nodes = ["A", "B"]
+resistance = 1000.0
+[variants.vendor]
+subckt = { file = "missing.lib", name = "X", pins = ["A", "B"] }
+"#,
+    )
+    .unwrap();
+    lib.load_str(
+        r#"
+format = "0.1"
+[module]
+name = "M"
+pins = ["A", "B"]
+[[instances]]
+id = "U1"
+block = "P"
+nodes = ["A", "B"]
+[variants.alt]
+[[variants.alt.body]]
+type = "resistor"
+id = "R"
+nodes = ["A", "B"]
+resistance = 2000.0
+"#,
+    )
+    .unwrap();
+    let mut c = one_volt();
+    c.place(
+        &lib,
+        Instance::new("M1", "M", ["in", "gnd"]).with_variant("alt"),
+    )
+    .unwrap();
+    let op = solve_op(&c).unwrap();
+    assert!((op.current("V1").unwrap() + 0.5e-3).abs() < 1e-9);
+}

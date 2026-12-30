@@ -5939,8 +5939,8 @@ impl Circuit {
     pub fn is_flat(&self) -> bool { … }
 
     /// Every net named at the top level: component and instance nodes (by
-    /// position or by pin name, [`OPEN_PIN`](crate::OPEN_PIN) left out) plus
-    /// ground, sorted and without repeats. Nets local to block instances
+    /// position or by pin name, a part's [`OPEN_PIN`](crate::OPEN_PIN) left
+    /// out) plus ground, sorted and without repeats. Nets local to block instances
     /// show up only after [`flatten`](Self::flatten).
     pub fn nets(&self) -> Vec<&str> { … }
 
@@ -11431,7 +11431,11 @@ impl Circuit {
     ///
     /// It reads the vendor models of the variants the instance, and every
     /// instance inside it, picks; another variant's model is read when an
-    /// instance picks it. Returns what was left out of the models it read:
+    /// instance picks it. Switch a placed instance to a vendor variant by
+    /// placing it again: set its [`variant`](Instance::variant) by hand to one
+    /// not read yet, and flattening it is
+    /// [`DesignError::ModelNotLoaded`](crate::DesignError::ModelNotLoaded).
+    /// Returns what was left out of the models it read:
     /// lines sindr doesn't take, and elements outside any `.subckt`. A model
     /// with a warning may not behave as its vendor means it to. A model's
     /// `.global` nets become the circuit's.
