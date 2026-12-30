@@ -41,7 +41,7 @@
 //!   those whose keys are names (`params`, `nets`, `fields`).
 //! - A pin is a name, or `{ name, numbers, type }`: the datasheet's
 //!   numbers that carry it (a tab is a second number on its pin) and its
-//!   electrical type ([`PinKind`](crate::design::PinKind)). The names are
+//!   electrical type ([`PinKind`]). The names are
 //!   the block's ports. An instance in a module binds nets by position
 //!   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`). A
 //!   pin left open is `"~"` (`GPIO1 = "~"`); by name, one of type
