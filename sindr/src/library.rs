@@ -1046,10 +1046,9 @@ impl Circuit {
             if !picks.insert((i.block.clone(), vname.clone())) {
                 continue;
             }
-            // A named variant replaces the block's own body.
-            match block.variants.get(&vname) {
-                Some(v) => stack.extend(v.instances.iter().cloned()),
-                None => stack.extend(block.body.instances.iter().cloned()),
+            // The picked body only: a named variant replaces the block's own.
+            if let Some(v) = block.variant(&vname) {
+                stack.extend(v.instances.iter().cloned());
             }
         }
         let top_variant = needed[&instance.block]
@@ -1063,7 +1062,7 @@ impl Circuit {
                 continue;
             };
             let ports = b.ports.clone();
-            let Some(v) = b.variants.get_mut(vname) else {
+            let Some(v) = b.variant_mut(vname) else {
                 continue;
             };
             let Some(m) = v.model_ref.clone().filter(|_| v.is_unloaded()) else {
@@ -1090,7 +1089,7 @@ impl Circuit {
                     let loaded = self
                         .blocks
                         .get(name)
-                        .and_then(|b| b.variants.get(vname))
+                        .and_then(|b| b.variant(vname))
                         .is_some_and(|v| !v.is_unloaded());
                     if !loaded {
                         return Err(LibraryError::Model {
@@ -1302,12 +1301,15 @@ impl Circuit {
 /// Gives each vendor model `block` has only by reference the body `from`
 /// read for the same reference.
 fn take_models(block: &mut Block, from: &Block) {
-    for (name, v) in &mut block.variants {
-        let Some(read) = from.variants.get(name) else {
+    let names: Vec<String> = std::iter::once(block.base_variant_name())
+        .chain(block.variants.keys().map(String::as_str))
+        .map(String::from)
+        .collect();
+    for name in names {
+        let (Some(v), Some(read)) = (block.variant_mut(&name), from.variant(&name)) else {
             continue;
         };
-        let unread = v.components.is_empty() && v.instances.is_empty();
-        if unread && v.model_ref.is_some() && v.model_ref == read.model_ref {
+        if v.is_unloaded() && v.model_ref == read.model_ref {
             v.components.clone_from(&read.components);
             v.instances.clone_from(&read.instances);
         }

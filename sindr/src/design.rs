@@ -215,6 +215,15 @@ impl Block {
         self.variants.get(name)
     }
 
+    /// [`variant`](Self::variant), to change.
+    #[cfg(feature = "library")]
+    pub(crate) fn variant_mut(&mut self, name: &str) -> Option<&mut Variant> {
+        if name == self.base_variant_name() {
+            return Some(&mut self.body);
+        }
+        self.variants.get_mut(name)
+    }
+
     /// Every body of the block, its own first.
     pub(crate) fn bodies(&self) -> impl Iterator<Item = &Variant> {
         std::iter::once(&self.body).chain(self.variants.values())
@@ -722,10 +731,6 @@ impl Binding {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Part {
     /// A component or a module (a board of parts).
-    #[cfg_attr(
-        feature = "serde",
-        serde(skip_serializing_if = "PartKind::is_component")
-    )]
     pub kind: PartKind,
     /// Reference designator (`"R1"`). `None` means the element id is the
     /// reference.
@@ -834,13 +839,6 @@ pub enum PartKind {
     Component,
     /// A module: a board of parts, bought or placed as one.
     Module,
-}
-
-impl PartKind {
-    #[cfg(feature = "serde")]
-    fn is_component(&self) -> bool {
-        *self == PartKind::Component
-    }
 }
 
 /// An absolute maximum on a part's pins: [`Part::limits`].

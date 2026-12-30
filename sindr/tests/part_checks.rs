@@ -820,3 +820,13 @@ fn a_parts_table_lists_its_pins_as_the_header_does() {
         assert!(err.to_string().contains(why), "{list}: {err}");
     }
 }
+
+#[test]
+fn a_parts_table_may_say_its_kind() {
+    for kind in ["component", "module"] {
+        let text = one(AB, "", &format!("[parts.R]\nkind = \"{kind}\""));
+        Library::new()
+            .load_str(&text)
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+    }
+}

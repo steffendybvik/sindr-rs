@@ -615,11 +615,17 @@ fn ratings_round_trip_through_json() {
         ..Ratings::default()
     });
     let json = serde_json::to_string(&part).unwrap();
-    assert_eq!(json, r#"{"ratings":{"vds":60.0,"id":0.2}}"#);
+    assert_eq!(
+        json,
+        r#"{"kind":"component","ratings":{"vds":60.0,"id":0.2}}"#
+    );
     let back: Part = serde_json::from_str(&json).unwrap();
     assert_eq!(back, part);
-    // A part with no ratings serialises as before.
-    assert_eq!(serde_json::to_string(&Part::default()).unwrap(), "{}");
+    // A part with no ratings writes only its kind.
+    assert_eq!(
+        serde_json::to_string(&Part::default()).unwrap(),
+        r#"{"kind":"component"}"#
+    );
 }
 
 #[test]

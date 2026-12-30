@@ -6609,10 +6609,6 @@ impl Binding {
 /// so a field added in a later release doesn't break the literal.
 pub struct Part {
     /// A component or a module (a board of parts).
-    #[cfg_attr(
-        feature = "serde",
-        serde(skip_serializing_if = "PartKind::is_component")
-    )]
     pub kind: PartKind,
     /// Reference designator (`"R1"`). `None` means the element id is the
     /// reference.
