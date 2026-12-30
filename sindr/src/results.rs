@@ -469,7 +469,7 @@ impl SimulationResult {
     /// node `X1.mid`. A parsed SPICE deck is lowercase: `instance("x1")`.
     ///
     /// ```
-    /// use sindr::{solve_circuit, Block, Circuit, CircuitElement, Instance};
+    /// use sindr::{solve_circuit, Block, Circuit, CircuitElement, Instance, Variant};
     /// use sindr::element::{Resistor, VoltageSource};
     ///
     /// let r = |id: &str, a: &str, b: &str| CircuitElement::Resistor(Resistor {
@@ -480,7 +480,10 @@ impl SimulationResult {
     /// ]);
     /// circuit.blocks.insert("ladder".into(), sindr::Block {
     ///     ports: vec!["top".into()],
-    ///     components: vec![r("R1", "top", "mid"), r("R2", "mid", "0")],
+    ///     body: Variant {
+    ///         components: vec![r("R1", "top", "mid"), r("R2", "mid", "0")],
+    ///         ..Variant::default()
+    ///     },
     ///     ..Block::default()
     /// });
     /// circuit.instances.push(Instance::new("X1", "ladder", ["in"]));

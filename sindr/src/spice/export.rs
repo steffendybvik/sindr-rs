@@ -162,10 +162,10 @@ pub fn to_netlist(circuit: &Circuit, title: &str) -> Result<String, ExportError>
             let shared = |p: &String| *p == circuit.ground_node || circuit.globals.contains(p);
             (b.part.is_some() && (circuit.ground_node != "0" || b.ports.iter().any(shared)))
                 || !b.params.is_empty()
-                || !b.bindings.is_empty()
-                || !b.when.is_empty()
-                || b.primary.is_some()
-                || by_name(&b.instances)
+                || !b.body.bindings.is_empty()
+                || !b.body.when.is_empty()
+                || b.body.primary.is_some()
+                || by_name(&b.body.instances)
                 || b.variants.values().any(|v| {
                     !v.bindings.is_empty()
                         || !v.when.is_empty()
@@ -191,10 +191,10 @@ pub fn to_netlist(circuit: &Circuit, title: &str) -> Result<String, ExportError>
             .chain(block.variants.keys().map(String::as_str))
             .filter_map(move |variant| {
                 let body = block.variant(variant)?;
-                Some((subckt_name(block_name, block, variant), body))
+                Some((subckt_name(block_name, block, variant), block, body))
             })
     });
-    for (name, body) in bodies {
+    for (name, block, body) in bodies {
         check_token("block", &name)?;
         if let Some(other) = block_names.insert(name.to_ascii_lowercase(), name.clone()) {
             return Err(ExportError::BadName {
@@ -203,9 +203,9 @@ pub fn to_netlist(circuit: &Circuit, title: &str) -> Result<String, ExportError>
                 reason: format!("SPICE folds case, so it is the same block as `{other}`"),
             });
         }
-        let lines_of_body = deck.scope(body.components, body.instances)?;
+        let lines_of_body = deck.scope(&body.components, &body.instances)?;
         let mut header = format!(".subckt {name}");
-        for port in body.ports {
+        for port in &block.ports {
             if *port == circuit.ground_node {
                 return Err(ExportError::BadName {
                     what: "node",

@@ -2,7 +2,7 @@
 //! picked per instance.
 
 use sindr::element::{Resistor, VoltageSource};
-use sindr::{Block, Circuit, CircuitElement, DesignError, Instance, SimError, Variant};
+use sindr::{Block, Circuit, CircuitElement, DesignError, Instance, Variant};
 
 fn r(id: &str, a: &str, b: &str, ohms: f64) -> CircuitElement {
     CircuitElement::Resistor(Resistor {
@@ -26,14 +26,16 @@ fn v(id: &str, p: &str, n: &str, volts: f64) -> CircuitElement {
 fn supply() -> Block {
     let mut block = Block {
         ports: vec!["out".into()],
-        components: vec![v("V1", "out", "0", 5.0)],
+        body: Variant {
+            components: vec![v("V1", "out", "0", 5.0)],
+            ..Variant::default()
+        },
         base_variant: Some("ideal".into()),
         ..Block::default()
     };
     block.variants.insert(
         "detailed".into(),
         Variant {
-            ports: vec!["out".into()],
             components: vec![
                 v("V1", "in", "0", 10.0),
                 r("R1", "in", "out", 1e3),
@@ -99,33 +101,6 @@ fn the_block_default_applies_when_an_instance_names_none() {
         .map(|e| e.id().to_string())
         .collect();
     assert_eq!(ids, ["Rload", "X1.V1", "X1.R1", "X1.R2"]);
-}
-
-#[test]
-fn a_port_mismatch_between_variants_names_the_block() {
-    let mut c = design(None);
-    c.blocks
-        .get_mut("supply")
-        .unwrap()
-        .variants
-        .get_mut("detailed")
-        .unwrap()
-        .ports = vec!["vout".into()];
-    let err = c.flatten().unwrap_err();
-    assert_eq!(
-        err,
-        DesignError::VariantPorts {
-            block: "supply".into(),
-            variant: "detailed".into(),
-            expected: vec!["out".into()],
-            got: vec!["vout".into()],
-        }
-    );
-    // Whatever variant the instance picks, and through every analysis.
-    assert!(matches!(
-        sindr::solve_op(&c),
-        Err(SimError::Design(DesignError::VariantPorts { .. }))
-    ));
 }
 
 #[test]

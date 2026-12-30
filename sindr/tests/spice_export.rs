@@ -10,6 +10,7 @@ use sindr::element::{
     Switch, Thermistor, Varactor, VoltageRegulator, VoltageSource, ZenerDiode,
 };
 use sindr::NodeId;
+use sindr::Variant;
 use std::collections::HashMap;
 
 use sindr::spice::{parse_str, to_netlist, ExportError};
@@ -582,7 +583,10 @@ fn globals_round_trip() {
     // `pullup` reaches the `vcc` rail by name, not through a port.
     let pullup = sindr::Block {
         ports: vec!["out".into()],
-        components: vec![resistor("r1", "vcc", "out", 1000.0)],
+        body: Variant {
+            components: vec![resistor("r1", "vcc", "out", 1000.0)],
+            ..Variant::default()
+        },
         ..Default::default()
     };
     let circuit = Circuit {
@@ -1104,11 +1108,14 @@ fn names_that_would_clash_once_written_are_rejected() {
 
     let block = || sindr::Block {
         ports: s(&["p"]),
-        components: vec![CircuitElement::Resistor(Resistor {
-            id: "R1".into(),
-            nodes: two("p", "0"),
-            resistance: 1.0,
-        })],
+        body: Variant {
+            components: vec![CircuitElement::Resistor(Resistor {
+                id: "R1".into(),
+                nodes: two("p", "0"),
+                resistance: 1.0,
+            })],
+            ..Variant::default()
+        },
         ..Default::default()
     };
     let mut circuit = one_resistor("R1", "a", "0");

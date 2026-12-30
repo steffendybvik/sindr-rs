@@ -8,6 +8,7 @@ use sindr::design::{Block, Instance, Limit, Part, Ratings};
 use sindr::element::{Resistor, VoltageSource};
 use sindr::library::Library;
 use sindr::variation::{ratings_over, Corners, MonteCarloConfig, Parameter, Sampling, Tolerance};
+use sindr::Variant;
 use sindr::{
     check_ratings, solve_op, solve_transient, Circuit, CircuitElement, RatingKind, RatingStatus,
     RatingsReport, TransientConfig, Waveform,
@@ -297,7 +298,10 @@ fn a_plain_blocks_port_named_like_ground_is_ground_as_in_spice() {
         "B".into(),
         Block {
             ports: vec!["a".into(), "0".into()],
-            components: vec![resistor("R", "a", "0", 1e3)],
+            body: Variant {
+                components: vec![resistor("R", "a", "0", 1e3)],
+                ..Variant::default()
+            },
             ..Block::default()
         },
     );

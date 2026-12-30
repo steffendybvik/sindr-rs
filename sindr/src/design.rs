@@ -15,15 +15,18 @@
 //! is the pin, whatever the circuit calls its ground.
 //!
 //! ```
-//! use sindr::{Block, Circuit, CircuitElement, Instance};
+//! use sindr::{Block, Circuit, CircuitElement, Instance, Variant};
 //! use sindr::element::{Resistor, VoltageSource};
 //!
 //! let divider = Block {
 //!     ports: vec!["top".into(), "out".into()],
-//!     components: vec![
-//!         CircuitElement::Resistor(Resistor { id: "R1".into(), nodes: ["top".into(), "out".into()], resistance: 1e3 }),
-//!         CircuitElement::Resistor(Resistor { id: "R2".into(), nodes: ["out".into(), "0".into()], resistance: 1e3 }),
-//!     ],
+//!     body: Variant {
+//!         components: vec![
+//!             CircuitElement::Resistor(Resistor { id: "R1".into(), nodes: ["top".into(), "out".into()], resistance: 1e3 }),
+//!             CircuitElement::Resistor(Resistor { id: "R2".into(), nodes: ["out".into(), "0".into()], resistance: 1e3 }),
+//!         ],
+//!         ..Variant::default()
+//!     },
 //!     ..Block::default()
 //! };
 //! let mut circuit = Circuit::new(
@@ -42,8 +45,9 @@
 //! ## Variants
 //!
 //! A block can hold several implementations of the same ports: an ideal
-//! regulator and the real circuit, say. Its own body is one, named by
-//! [`Block::base_variant`]; [`Block::variants`] holds the others. An
+//! regulator and the real circuit, say. Each is a [`Variant`]. The block's
+//! own [`body`](Block::body) is one, named by [`Block::base_variant`];
+//! [`Block::variants`] holds the others. An
 //! instance picks one with [`Instance::variant`], and otherwise gets
 //! [`Block::default_variant`]. Flattening expands the picked body under the
 //! same instance path, so `x1.out` reads back the same whatever was picked.
@@ -57,12 +61,11 @@
 //! };
 //! let mut load = Block {
 //!     ports: vec!["a".into()],
-//!     components: vec![r("R1", "a", "0", 1e3)],
+//!     body: Variant { components: vec![r("R1", "a", "0", 1e3)], ..Variant::default() },
 //!     base_variant: Some("ideal".into()),
 //!     ..Block::default()
 //! };
 //! load.variants.insert("detailed".into(), Variant {
-//!     ports: vec!["a".into()],
 //!     components: vec![r("Rs", "a", "mid", 10.0), r("R1", "mid", "0", 990.0)],
 //!     ..Variant::default()
 //! });
@@ -105,23 +108,15 @@ const OPEN_PIN_LEAKAGE: f64 = 1e-9;
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Block {
-    /// Port nets, in the order [`Instance::nodes`] binds them.
+    /// Port nets, in the order [`Instance::nodes`] binds them: the block's
+    /// one interface, shared by every variant. A part's
+    /// [`pins`](Part::pins) add each port's package pins and type.
     pub ports: Vec<String>,
-    /// Components inside the block, named in the block's own scope.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub components: Vec<CircuitElement>,
-    /// Instances of other blocks placed inside this one.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Vec::is_empty")
-    )]
-    pub instances: Vec<Instance>,
-    /// Part data for the block's components and instances, keyed by id.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "BTreeMap::is_empty")
-    )]
-    pub parts: BTreeMap<String, Part>,
+    /// The block's own body: one of its variants, named
+    /// [`base_variant`](Self::base_variant). In JSON its fields sit in the
+    /// block's own object.
+    #[cfg_attr(feature = "serde", serde(flatten))]
+    pub body: Variant,
     /// Name of the block's own body among its variants. `None` calls it
     /// [`BASE_VARIANT`].
     #[cfg_attr(
@@ -151,13 +146,6 @@ pub struct Block {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub params: BTreeMap<String, BlockParam>,
-    /// Element fields of the block's own body set from its parameters when
-    /// an instance is flattened. A variant has its own.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Vec::is_empty")
-    )]
-    pub bindings: Vec<Binding>,
     /// The block's own part data, when the block is a part: what a BOM
     /// lists and what [`check_ratings`](crate::check_ratings) checks. It is
     /// keyed by the instance's path when flattened, and a part whose picked
@@ -168,20 +156,6 @@ pub struct Block {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub part: Option<Part>,
-    /// Where the block's own body came from, as a variant.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
-    pub provenance: Option<Provenance>,
-    /// The element of the block's own body that takes the instance's own
-    /// id when flattened (`D1`, not `D1.D`); everything else is named under
-    /// it. When any variant has a primary, every variant must.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
-    pub primary: Option<String>,
     /// Values worked out from the parameters, by name, for bindings to
     /// use (`r_bottom = "{r_top / (vout / 1.25 - 1)}"`). They may use one
     /// another; an instance can't set them.
@@ -190,14 +164,6 @@ pub struct Block {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub derived: BTreeMap<String, String>,
-    /// Elements and instances of the block's own body that are there only
-    /// when an expression of the parameters isn't zero, by id: a jumper, a
-    /// part fitted or not. A variant has its own.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "BTreeMap::is_empty")
-    )]
-    pub when: BTreeMap<String, String>,
     /// Fields of the block's [`part`](Self::part) set from its parameters
     /// per instance: `value` (a number becomes text, `"4.7k"`), `fields.x`,
     /// or a rating (`ratings.voltage`).
@@ -240,33 +206,18 @@ impl Block {
         self.base_variant.as_deref().unwrap_or(BASE_VARIANT)
     }
 
-    /// The ports and body of variant `name`, the block's own body included,
-    /// or `None` when it has no variant by that name.
-    pub fn variant(&self, name: &str) -> Option<VariantRef<'_>> {
+    /// The body of variant `name`, the block's own body included, or
+    /// `None` when it has no variant by that name.
+    pub fn variant(&self, name: &str) -> Option<&Variant> {
         if name == self.base_variant_name() {
-            return Some(VariantRef {
-                ports: &self.ports,
-                components: &self.components,
-                instances: &self.instances,
-                parts: &self.parts,
-                bindings: &self.bindings,
-                provenance: self.provenance.as_ref(),
-                primary: self.primary.as_deref(),
-                when: &self.when,
-                model_ref: None,
-            });
+            return Some(&self.body);
         }
-        self.variants.get(name).map(|v| VariantRef {
-            ports: &v.ports,
-            components: &v.components,
-            instances: &v.instances,
-            parts: &v.parts,
-            bindings: &v.bindings,
-            provenance: v.provenance.as_ref(),
-            primary: v.primary.as_deref(),
-            when: &v.when,
-            model_ref: v.model_ref.as_ref(),
-        })
+        self.variants.get(name)
+    }
+
+    /// Every body of the block, its own first.
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = &Variant> {
+        std::iter::once(&self.body).chain(self.variants.values())
     }
 
     /// Whether the block is a part whose pin `port` isn't connected inside.
@@ -289,7 +240,10 @@ impl Block {
     }
 }
 
-/// Another implementation of a [`Block`]'s ports, in [`Block::variants`].
+/// A body of a [`Block`]: what is inside it, for the block's
+/// [`ports`](Block::ports). The block's own is [`Block::body`], and others,
+/// by name, are [`Block::variants`]: an ideal model, a behavioural one, the
+/// real circuit.
 ///
 /// Set the fields you need and fill the rest with `..Default::default()`,
 /// so a field added in a later release doesn't break the literal.
@@ -297,52 +251,50 @@ impl Block {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Variant {
-    /// Port nets: the block's [`ports`](Block::ports), same names in the same
-    /// order. Anything else is [`DesignError::VariantPorts`].
-    pub ports: Vec<String>,
     /// Components, named in the block's scope.
     #[cfg_attr(feature = "serde", serde(default))]
     pub components: Vec<CircuitElement>,
-    /// Instances of other blocks placed inside this variant.
+    /// Instances of other blocks placed inside it.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub instances: Vec<Instance>,
-    /// Part data for the variant's components and instances, keyed by id.
+    /// Part data for its components and instances, keyed by id.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub parts: BTreeMap<String, Part>,
-    /// Element fields set from the block's parameters, as
-    /// [`Block::bindings`].
+    /// Element fields set from the block's parameters when an instance is
+    /// flattened.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub bindings: Vec<Binding>,
-    /// Where this variant's model came from.
+    /// Where its model came from.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub provenance: Option<Provenance>,
-    /// The element that takes the instance's own id, as
-    /// [`Block::primary`].
+    /// The element that takes the instance's own id when flattened (`D1`,
+    /// not `D1.D`); everything else is named under it. When any body of a
+    /// block has a primary, every body must.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub primary: Option<String>,
-    /// Elements and instances present only when an expression isn't zero,
-    /// as [`Block::when`].
+    /// Elements and instances that are there only when an expression of
+    /// the parameters isn't zero, by id: a jumper, a part fitted or not.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub when: BTreeMap<String, String>,
-    /// The vendor model this variant is, by reference. Until
+    /// The vendor model it is, by reference. Until
     /// [`Circuit::place`](crate::Circuit::place) reads the model into the
     /// body, picking the variant is [`DesignError::ModelNotLoaded`].
     #[cfg_attr(
@@ -350,6 +302,13 @@ pub struct Variant {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub model_ref: Option<ModelRef>,
+}
+
+impl Variant {
+    /// A vendor model by reference whose body hasn't been read yet.
+    pub fn is_unloaded(&self) -> bool {
+        self.model_ref.is_some() && self.components.is_empty() && self.instances.is_empty()
+    }
 }
 
 /// A vendor's SPICE model of a part, by reference: [`Variant::model_ref`].
@@ -387,37 +346,6 @@ impl ModelRef {
             name: name.into(),
             pins: pins.into_iter().map(Into::into).collect(),
         }
-    }
-}
-
-/// One variant of a block, borrowed: [`Block::variant`].
-#[derive(Debug, Clone, Copy)]
-#[non_exhaustive]
-pub struct VariantRef<'a> {
-    /// Port nets.
-    pub ports: &'a [String],
-    /// Components.
-    pub components: &'a [CircuitElement],
-    /// Instances of other blocks.
-    pub instances: &'a [Instance],
-    /// Part data, keyed by id.
-    pub parts: &'a BTreeMap<String, Part>,
-    /// Element fields set from the block's parameters.
-    pub bindings: &'a [Binding],
-    /// Where the variant's model came from.
-    pub provenance: Option<&'a Provenance>,
-    /// The element that takes the instance's own id.
-    pub primary: Option<&'a str>,
-    /// Elements and instances present only when an expression isn't zero.
-    pub when: &'a BTreeMap<String, String>,
-    /// The vendor model it is, by reference.
-    pub model_ref: Option<&'a ModelRef>,
-}
-
-impl VariantRef<'_> {
-    /// A vendor model by reference whose body hasn't been read yet.
-    pub fn is_unloaded(&self) -> bool {
-        self.model_ref.is_some() && self.components.is_empty() && self.instances.is_empty()
     }
 }
 
@@ -1311,20 +1239,6 @@ pub enum DesignError {
         /// The missing variant.
         variant: String,
     },
-    /// A variant's ports differ from its block's, in name or order.
-    #[error(
-        "variant `{variant}` of block `{block}` has ports {got:?}, but the block has {expected:?}"
-    )]
-    VariantPorts {
-        /// The block.
-        block: String,
-        /// The variant whose ports differ.
-        variant: String,
-        /// The block's ports.
-        expected: Vec<String>,
-        /// The variant's ports.
-        got: Vec<String>,
-    },
     /// An instance sets a parameter its block doesn't declare.
     #[error("instance `{instance}` sets `{param}`, which block `{block}` has no parameter for")]
     UnknownParam {
@@ -1542,15 +1456,9 @@ impl Circuit {
     fn size_bound(&self) -> usize {
         let (mut c, mut i) = (0, 0);
         for block in self.blocks.values() {
-            let bodies = std::iter::once((&block.components, &block.instances)).chain(
-                block
-                    .variants
-                    .values()
-                    .map(|v| (&v.components, &v.instances)),
-            );
-            for (components, instances) in bodies {
-                c = c.max(components.len() + instances.len());
-                i = i.max(instances.len());
+            for body in block.bodies() {
+                c = c.max(body.components.len() + body.instances.len());
+                i = i.max(body.instances.len());
             }
         }
         // One top-level instance: c·(1 + i + i² + …), one term a level.
@@ -1589,7 +1497,7 @@ impl Circuit {
         };
         stack.push(&instance.block);
         let mut n = body.components.len() + body.instances.len();
-        for child in body.instances {
+        for child in &body.instances {
             n = n.saturating_add(self.size(child, stack, sizes));
         }
         stack.pop();
@@ -1647,7 +1555,7 @@ impl<'a> Expander<'a> {
                 block: instance.block.clone(),
                 variant: picked.to_string(),
             })?;
-        if let (true, Some(m)) = (body.is_unloaded(), body.model_ref) {
+        if let (true, Some(m)) = (body.is_unloaded(), body.model_ref.as_ref()) {
             return Err(DesignError::ModelNotLoaded {
                 instance: path,
                 block: instance.block.clone(),
@@ -1655,7 +1563,7 @@ impl<'a> Expander<'a> {
                 file: m.file.clone(),
             });
         }
-        check_unique(body.components, body.instances, || {
+        check_unique(&body.components, &body.instances, || {
             if block.variants.is_empty() {
                 format!("block `{}`", instance.block)
             } else {
@@ -1685,7 +1593,7 @@ impl<'a> Expander<'a> {
         let bound_part = match &block.part {
             Some(part) => {
                 let mut part = part.clone();
-                let of_primary = body.primary.and_then(|id| body.parts.get(id));
+                let of_primary = body.primary.as_deref().and_then(|id| body.parts.get(id));
                 for b in &block.part_bindings {
                     let bad = |reason: String| DesignError::Binding {
                         instance: path.clone(),
@@ -1783,7 +1691,7 @@ impl<'a> Expander<'a> {
         } else {
             ports.retain(|port, _| !self.is_shared(port));
         }
-        for binding in body.bindings {
+        for binding in &body.bindings {
             if !body.components.iter().any(|c| c.id() == binding.element) {
                 return Err(DesignError::Binding {
                     instance: path.clone(),
@@ -1796,7 +1704,7 @@ impl<'a> Expander<'a> {
         // The primary element takes the instance's own id (`D1`, not
         // `D1.D`); every other id inside is named under it.
         let local = |id: &str| -> String {
-            if body.primary == Some(id) {
+            if body.primary.as_deref() == Some(id) {
                 path.clone()
             } else {
                 join(&path, id)
@@ -1821,7 +1729,7 @@ impl<'a> Expander<'a> {
             return Err(DesignError::TooLarge);
         }
 
-        for component in body.components {
+        for component in &body.components {
             if !present(component.id())? {
                 continue;
             }
@@ -1860,7 +1768,7 @@ impl<'a> Expander<'a> {
             }
             self.out.components.push(el);
         }
-        for (id, part) in body.parts {
+        for (id, part) in &body.parts {
             self.out
                 .parts
                 .entry(local(id))
@@ -1869,7 +1777,7 @@ impl<'a> Expander<'a> {
         }
 
         self.stack.push(&instance.block);
-        for child in body.instances {
+        for child in &body.instances {
             if !present(&child.id)? {
                 continue;
             }
@@ -2375,17 +2283,19 @@ fn join(path: &str, name: &str) -> String {
     }
 }
 
-/// Every variant has the block's ports, and no variant reuses the name of
-/// the block's own body.
+/// Every body's primary is one of its elements, and given in every body or
+/// none, and no variant reuses the name of the block's own body.
 fn check_variants(name: &str, block: &Block) -> Result<(), DesignError> {
     // Just the block's own body: only its primary to check.
     if block.variants.is_empty() {
-        return match block.primary.as_deref() {
-            Some(p) if !block.components.iter().any(|c| c.id() == p) => Err(DesignError::Primary {
-                block: name.to_string(),
-                variant: block.base_variant_name().to_string(),
-                reason: format!("names `{p}`, which isn't an element of it"),
-            }),
+        return match block.body.primary.as_deref() {
+            Some(p) if !block.body.components.iter().any(|c| c.id() == p) => {
+                Err(DesignError::Primary {
+                    block: name.to_string(),
+                    variant: block.base_variant_name().to_string(),
+                    reason: format!("names `{p}`, which isn't an element of it"),
+                })
+            }
             _ => Ok(()),
         };
     }
@@ -2401,7 +2311,7 @@ fn check_variants(name: &str, block: &Block) -> Result<(), DesignError> {
             variant: variant.to_string(),
             reason,
         };
-        match body.primary {
+        match body.primary.as_deref() {
             Some(p) if !body.components.iter().any(|c| c.id() == p) => {
                 return Err(bad(format!("names `{p}`, which isn't an element of it")));
             }
@@ -2413,19 +2323,11 @@ fn check_variants(name: &str, block: &Block) -> Result<(), DesignError> {
             _ => {}
         }
     }
-    for (variant, body) in &block.variants {
+    for variant in block.variants.keys() {
         if *variant == block.base_variant_name() {
             return Err(DesignError::DuplicateId {
                 id: variant.clone(),
                 scope: format!("the variants of block `{name}`"),
-            });
-        }
-        if body.ports != block.ports {
-            return Err(DesignError::VariantPorts {
-                block: name.to_string(),
-                variant: variant.clone(),
-                expected: block.ports.clone(),
-                got: body.ports.clone(),
             });
         }
     }
@@ -2509,7 +2411,10 @@ mod tests {
             "inner".into(),
             Block {
                 ports: vec!["a".into(), "b".into()],
-                components: vec![r("R1", "a", "mid"), r("R2", "mid", "b")],
+                body: Variant {
+                    components: vec![r("R1", "a", "mid"), r("R2", "mid", "b")],
+                    ..Variant::default()
+                },
                 ..Block::default()
             },
         );
@@ -2517,8 +2422,11 @@ mod tests {
             "stage".into(),
             Block {
                 ports: vec!["p".into(), "q".into()],
-                components: vec![r("R3", "n", "q")],
-                instances: vec![Instance::new("X2", "inner", ["p", "n"])],
+                body: Variant {
+                    components: vec![r("R3", "n", "q")],
+                    instances: vec![Instance::new("X2", "inner", ["p", "n"])],
+                    ..Variant::default()
+                },
                 ..Block::default()
             },
         );
@@ -2570,7 +2478,10 @@ mod tests {
         c.blocks.insert(
             "b".into(),
             Block {
-                components: vec![r("R1", "vcc", "gnd")],
+                body: Variant {
+                    components: vec![r("R1", "vcc", "gnd")],
+                    ..Variant::default()
+                },
                 ..Block::default()
             },
         );
@@ -2588,20 +2499,23 @@ mod tests {
             "b".into(),
             Block {
                 ports: vec!["in".into()],
-                components: vec![
-                    CircuitElement::Vcvs(Vcvs {
-                        id: "E1".into(),
-                        nodes: ["o".into(), "0".into()],
-                        control_nodes: ["in".into(), "x".into()],
-                        gain: 2.0,
-                    }),
-                    CircuitElement::Cccs(Cccs {
-                        id: "F1".into(),
-                        nodes: ["o".into(), "0".into()],
-                        control_source: "E1".into(),
-                        alpha: 1.0,
-                    }),
-                ],
+                body: Variant {
+                    components: vec![
+                        CircuitElement::Vcvs(Vcvs {
+                            id: "E1".into(),
+                            nodes: ["o".into(), "0".into()],
+                            control_nodes: ["in".into(), "x".into()],
+                            gain: 2.0,
+                        }),
+                        CircuitElement::Cccs(Cccs {
+                            id: "F1".into(),
+                            nodes: ["o".into(), "0".into()],
+                            control_source: "E1".into(),
+                            alpha: 1.0,
+                        }),
+                    ],
+                    ..Variant::default()
+                },
                 ..Block::default()
             },
         );
@@ -2626,6 +2540,7 @@ mod tests {
         c.blocks
             .get_mut("inner")
             .unwrap()
+            .body
             .parts
             .insert("R1".into(), part.clone());
         c.parts.insert("R9".into(), part.clone());
@@ -2667,6 +2582,7 @@ mod tests {
         c.blocks
             .get_mut("inner")
             .unwrap()
+            .body
             .instances
             .push(Instance::new("X9", "stage", ["a", "b"]));
         assert!(matches!(
@@ -2693,13 +2609,16 @@ mod tests {
             "w".into(),
             Block {
                 ports: vec!["a".into()],
-                components: (0..10).map(|k| r(&format!("R{k}"), "a", "0")).collect(),
-                instances: (0..10)
-                    .map(|k| Instance {
-                        id: format!("X{k}"),
-                        ..child.clone()
-                    })
-                    .collect(),
+                body: Variant {
+                    components: (0..10).map(|k| r(&format!("R{k}"), "a", "0")).collect(),
+                    instances: (0..10)
+                        .map(|k| Instance {
+                            id: format!("X{k}"),
+                            ..child.clone()
+                        })
+                        .collect(),
+                    ..Variant::default()
+                },
                 ..Block::default()
             },
         );
@@ -2735,13 +2654,18 @@ mod tests {
                 format!("b{k}"),
                 Block {
                     ports: vec!["a".into()],
-                    components: (0..10).map(|j| r(&format!("R{j}"), "a", "0")).collect(),
-                    instances: if k < 7 {
-                        (0..10)
-                            .map(|j| Instance::new(format!("X{j}"), format!("b{}", k + 1), ["a"]))
-                            .collect()
-                    } else {
-                        vec![]
+                    body: Variant {
+                        components: (0..10).map(|j| r(&format!("R{j}"), "a", "0")).collect(),
+                        instances: if k < 7 {
+                            (0..10)
+                                .map(|j| {
+                                    Instance::new(format!("X{j}"), format!("b{}", k + 1), ["a"])
+                                })
+                                .collect()
+                        } else {
+                            vec![]
+                        },
+                        ..Variant::default()
                     },
                     ..Block::default()
                 },
@@ -2764,7 +2688,7 @@ mod tests {
     #[test]
     fn a_primary_that_isnt_in_a_plain_block_is_refused() {
         let mut c = nested();
-        c.blocks.get_mut("inner").unwrap().primary = Some("NOPE".into());
+        c.blocks.get_mut("inner").unwrap().body.primary = Some("NOPE".into());
         let e = c.flatten().unwrap_err();
         assert!(matches!(e, DesignError::Primary { .. }), "{e}");
     }
@@ -2804,6 +2728,7 @@ mod tests {
         c.blocks
             .get_mut("stage")
             .unwrap()
+            .body
             .instances
             .push(Instance::new("R3", "inner", ["p", "q"]));
         let err = c.flatten().unwrap_err();

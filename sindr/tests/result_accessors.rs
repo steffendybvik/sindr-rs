@@ -4,6 +4,7 @@
 
 use approx::assert_relative_eq;
 use sindr::element::{Bjt, Capacitor, Mosfet, OpAmp, Relay, Resistor, VoltageSource};
+use sindr::Variant;
 use sindr::{
     dc_sweep, solve_ac, solve_circuit, solve_transient, temperature_sweep, AcConfig, BjtKind,
     Block, Circuit, CircuitElement, Instance, MosfetKind, TransientConfig,
@@ -152,13 +153,19 @@ fn device_results_by_id() {
 fn nested() -> Circuit {
     let inner = Block {
         ports: vec!["a".into()],
-        components: vec![r("R1", "a", "mid", 1e3), r("R2", "mid", "0", 1e3)],
+        body: Variant {
+            components: vec![r("R1", "a", "mid", 1e3), r("R2", "mid", "0", 1e3)],
+            ..Variant::default()
+        },
         ..Block::default()
     };
     let outer = Block {
         ports: vec!["p".into()],
-        components: vec![r("R3", "p", "n", 1e3)],
-        instances: vec![Instance::new("X2", "inner", ["n"])],
+        body: Variant {
+            components: vec![r("R3", "p", "n", 1e3)],
+            instances: vec![Instance::new("X2", "inner", ["n"])],
+            ..Variant::default()
+        },
         ..Block::default()
     };
     let mut circuit = Circuit::new("0", vec![v("V1", "in", "0", 3.0)]);

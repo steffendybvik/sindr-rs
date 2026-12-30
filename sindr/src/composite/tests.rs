@@ -2,6 +2,7 @@ use super::*;
 use crate::ac_analysis::{solve_ac, AcConfig, FrequencySpacing};
 use crate::design::{Part, Ratings};
 use crate::element::{Crystal, FerriteBead, Resistor, SwitchSpdt, VoltageSource};
+use crate::Variant;
 use crate::{check_ratings, solve_circuit, solve_transient, RatingKind, RatingStatus};
 use crate::{TransientConfig, Waveform};
 
@@ -362,7 +363,10 @@ fn spdt_in_a_block(volts: f64) -> Circuit {
     let inner = spdt(SpdtPosition::A);
     let block = crate::design::Block {
         ports: vec!["in".into()],
-        components: inner.components[1..].to_vec(),
+        body: Variant {
+            components: inner.components[1..].to_vec(),
+            ..Variant::default()
+        },
         ..Default::default()
     };
     let mut c = Circuit::new("0", vec![v("v1", "in", "0", volts)]);

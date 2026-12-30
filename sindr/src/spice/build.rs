@@ -43,7 +43,7 @@ use std::hash::{Hash, Hasher};
 use crate::circuit::{
     BjtModel, BjtParasiticCaps, DiodeModel, JfetParasiticCaps, MosfetParasiticCaps,
 };
-use crate::design::{Block, Instance};
+use crate::design::{Block, Instance, Variant};
 use crate::devices::mosfet::MosfetParams;
 use crate::{BjtKind, Circuit, CircuitElement, JfetKind, MosfetKind, Waveform};
 use miette::NamedSource;
@@ -1452,8 +1452,11 @@ fn assemble(
     for (i, record) in records.iter().enumerate().rev() {
         let block = Block {
             ports: record.ports.clone(),
-            components: scopes.remove(record.path.as_slice()).unwrap_or_default(),
-            instances: children(&record.path, &class_of),
+            body: Variant {
+                components: scopes.remove(record.path.as_slice()).unwrap_or_default(),
+                instances: children(&record.path, &class_of),
+                ..Variant::default()
+            },
             ..Block::default()
         };
         let bucket = buckets
@@ -1513,7 +1516,7 @@ fn assemble(
 
     let mut blocks = BTreeMap::new();
     for (class, (_, mut block)) in classes.into_iter().enumerate() {
-        rename(&mut block.instances);
+        rename(&mut block.body.instances);
         if let Some(name) = names[class].clone() {
             blocks.insert(name, block);
         }

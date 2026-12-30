@@ -6,6 +6,7 @@
 use sindr::design::Instance;
 use sindr::element::{Resistor, VoltageSource};
 use sindr::library::{Library, LibraryError};
+use sindr::Variant;
 use sindr::{check_ratings, solve_op, Circuit, CircuitElement, DesignError, SimError};
 
 fn library() -> Library {
@@ -347,8 +348,11 @@ fn a_binding_on_a_field_the_element_lacks_is_refused() {
         "B".into(),
         Block {
             ports: vec!["p".into()],
-            components: vec![resistor("R", "p", "0", 1.0)],
-            bindings: vec![Binding::new("R", "resistence", "5")],
+            body: Variant {
+                components: vec![resistor("R", "p", "0", 1.0)],
+                bindings: vec![Binding::new("R", "resistence", "5")],
+                ..Variant::default()
+            },
             ..Block::default()
         },
     );
@@ -479,13 +483,19 @@ fn deep_and_huge_designs_are_errors_not_crashes() {
         let inner = if k == 99 {
             Block {
                 ports: vec!["p".into()],
-                components: vec![resistor("R", "p", "0", 1.0)],
+                body: Variant {
+                    components: vec![resistor("R", "p", "0", 1.0)],
+                    ..Variant::default()
+                },
                 ..Block::default()
             }
         } else {
             Block {
                 ports: vec!["p".into()],
-                instances: vec![Instance::new("X", format!("B{}", k + 1), ["p"])],
+                body: Variant {
+                    instances: vec![Instance::new("X", format!("B{}", k + 1), ["p"])],
+                    ..Variant::default()
+                },
                 ..Block::default()
             }
         };
@@ -500,15 +510,21 @@ fn deep_and_huge_designs_are_errors_not_crashes() {
         let child = if k == 7 {
             Block {
                 ports: vec!["p".into()],
-                components: vec![resistor("R", "p", "0", 1.0)],
+                body: Variant {
+                    components: vec![resistor("R", "p", "0", 1.0)],
+                    ..Variant::default()
+                },
                 ..Block::default()
             }
         } else {
             Block {
                 ports: vec!["p".into()],
-                instances: (0..10)
-                    .map(|i| Instance::new(format!("X{i}"), format!("L{}", k + 1), ["p"]))
-                    .collect(),
+                body: Variant {
+                    instances: (0..10)
+                        .map(|i| Instance::new(format!("X{i}"), format!("L{}", k + 1), ["p"]))
+                        .collect(),
+                    ..Variant::default()
+                },
                 ..Block::default()
             }
         };
@@ -537,7 +553,10 @@ fn provenance_survives_placing_and_json() {
         .unwrap();
     let back: Circuit = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     let block = &back.blocks["D-SS-100V"];
-    assert_eq!(block.variant("fitted").unwrap().provenance, Some(p));
+    assert_eq!(
+        block.variant("fitted").unwrap().provenance.as_ref(),
+        Some(p)
+    );
 }
 
 #[test]
@@ -992,11 +1011,14 @@ fn the_primary_takes_the_instance_id_in_every_variant() {
 #[test]
 fn one_element_parts_get_their_primary_without_saying_so() {
     let lib = library();
-    assert_eq!(lib.get("R-0603").unwrap().primary.as_deref(), Some("R"));
+    assert_eq!(
+        lib.get("R-0603").unwrap().body.primary.as_deref(),
+        Some("R")
+    );
     let d = lib.get("D-SS-100V").unwrap();
-    assert!(d.primary.is_some() && d.variants.values().all(|v| v.primary.is_some()));
+    assert!(d.body.primary.is_some() && d.variants.values().all(|v| v.primary.is_some()));
     // Modules don't.
-    assert!(lib.get("LDO-ADJ-BOARD").unwrap().primary.is_none());
+    assert!(lib.get("LDO-ADJ-BOARD").unwrap().body.primary.is_none());
 }
 
 #[test]
@@ -1010,14 +1032,16 @@ fn primaries_must_agree_and_exist() {
         c.flatten()
     };
     let other = Variant {
-        ports: vec!["p".into()],
         components: vec![r("R")],
         ..Variant::default()
     };
     let mut block = Block {
         ports: vec!["p".into()],
-        components: vec![r("R")],
-        primary: Some("R".into()),
+        body: Variant {
+            components: vec![r("R")],
+            primary: Some("R".into()),
+            ..Variant::default()
+        },
         ..Block::default()
     };
     block.variants.insert("other".into(), other.clone());
@@ -1025,7 +1049,7 @@ fn primaries_must_agree_and_exist() {
         place(block.clone()),
         Err(DesignError::Primary { .. })
     ));
-    block.primary = Some("NOPE".into());
+    block.body.primary = Some("NOPE".into());
     assert!(matches!(place(block), Err(DesignError::Primary { .. })));
 }
 
@@ -1042,17 +1066,20 @@ fn a_sibling_reading_the_primarys_current_follows_its_name() {
         "B".into(),
         Block {
             ports: vec!["p".into(), "o".into()],
-            components: vec![
-                VoltageSource::dc("S", ["p", "m"], 0.0).into(),
-                resistor("R", "m", "gnd", 1e3),
-                CircuitElement::Cccs(Cccs {
-                    id: "F".into(),
-                    nodes: ["gnd".into(), "o".into()],
-                    control_source: "S".into(),
-                    alpha: 2.0,
-                }),
-            ],
-            primary: Some("S".into()),
+            body: Variant {
+                components: vec![
+                    VoltageSource::dc("S", ["p", "m"], 0.0).into(),
+                    resistor("R", "m", "gnd", 1e3),
+                    CircuitElement::Cccs(Cccs {
+                        id: "F".into(),
+                        nodes: ["gnd".into(), "o".into()],
+                        control_source: "S".into(),
+                        alpha: 2.0,
+                    }),
+                ],
+                primary: Some("S".into()),
+                ..Variant::default()
+            },
             ..Block::default()
         },
     );
@@ -1169,7 +1196,10 @@ fn a_lowest_value_limit_is_checked_as_one() {
             "IN".into(),
             Block {
                 ports: vec!["IN".into(), "GND".into()],
-                components: vec![resistor("R", "IN", "GND", 10e3)],
+                body: Variant {
+                    components: vec![resistor("R", "IN", "GND", 10e3)],
+                    ..Variant::default()
+                },
                 part: Some(Part {
                     limits: vec![Limit::voltage("IN", "GND", 5.0).with_min(-0.3)],
                     ..Part::default()
@@ -1490,9 +1520,9 @@ resistance = 1000.0
 "#,
     )
     .unwrap();
-    let body = &lib.get("BR").unwrap().components;
+    let body = &lib.get("BR").unwrap().body.components;
     assert_eq!(body[0].id(), "{R}");
-    assert!(lib.get("BR").unwrap().bindings.is_empty());
+    assert!(lib.get("BR").unwrap().body.bindings.is_empty());
 }
 
 #[cfg(feature = "spice")]

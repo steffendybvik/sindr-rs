@@ -473,7 +473,7 @@ When `inductance > 0`, the relay coil is modeled as an RL circuit in transient a
 A `Block` is a reusable definition, what `.subckt` is in SPICE. An `Instance` places one and binds its ports to the caller's nets. Inside a block a net is a port, ground, a global (`Circuit::globals`) or local to each instance. `Circuit::flatten` expands it all, naming elements and local nets with the instance path (`X1.R1`, `X1.mid`). Every analysis flattens for you.
 
 ```rust,ignore
-use sindr::{Block, Circuit, CircuitElement, Instance, Part};
+use sindr::{Block, Circuit, CircuitElement, Instance, Part, Variant};
 use sindr::element::{Resistor, VoltageSource};
 
 let r = |id: &str, a: &str, b: &str| CircuitElement::Resistor(Resistor {
@@ -495,7 +495,10 @@ circuit.blocks.insert(
     "divider".into(),
     Block {
         ports: vec!["top".into(), "out".into()],
-        components: vec![r("R1", "top", "out"), r("R2", "out", "0")],
+        body: Variant {
+            components: vec![r("R1", "top", "out"), r("R2", "out", "0")],
+            ..Variant::default()
+        },
         ..Block::default()
     },
 );

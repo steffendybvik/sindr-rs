@@ -12,6 +12,7 @@ use sindr::import::{
 };
 use sindr::noise::{solve_noise, NoiseConfig};
 use sindr::variation::{ratings_over, MonteCarloConfig, Parameter, Sampling, Tolerance};
+use sindr::Variant;
 use sindr::{
     check_ratings, dc_sweep, solve_circuit, solve_op, solve_sensitivity, solve_tf,
     temperature_sweep, BjtKind, Block, Circuit, CircuitElement, Instance, OpSession, Part, Ratings,
@@ -60,14 +61,17 @@ fn rc_ladder(n: usize) -> Circuit {
 fn rc_ladder_blocks(n: usize) -> Circuit {
     let stage = Block {
         ports: vec!["a".into(), "b".into()],
-        components: vec![
-            r("R".into(), "a".into(), "b".into(), 100.0),
-            CircuitElement::Capacitor(Capacitor {
-                id: "C".into(),
-                nodes: ["b".into(), "0".into()],
-                capacitance: 1e-9,
-            }),
-        ],
+        body: Variant {
+            components: vec![
+                r("R".into(), "a".into(), "b".into(), 100.0),
+                CircuitElement::Capacitor(Capacitor {
+                    id: "C".into(),
+                    nodes: ["b".into(), "0".into()],
+                    capacitance: 1e-9,
+                }),
+            ],
+            ..Variant::default()
+        },
         ..Default::default()
     };
     let mut c = Circuit::new("0", vec![source("V1", "n0", 1.0)]);

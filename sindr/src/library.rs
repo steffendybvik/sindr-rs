@@ -350,20 +350,6 @@ struct InstanceFile {
     when: Option<String>,
 }
 
-/// A body read from a file: elements, with the fields that were
-/// expressions as bindings.
-#[derive(Default)]
-struct Body {
-    components: Vec<CircuitElement>,
-    instances: Vec<Instance>,
-    parts: BTreeMap<String, Part>,
-    bindings: Vec<Binding>,
-    provenance: Option<Provenance>,
-    primary: Option<String>,
-    when: BTreeMap<String, String>,
-    model_ref: Option<ModelRef>,
-}
-
 impl Library {
     /// An empty library.
     pub fn new() -> Self {
@@ -522,7 +508,7 @@ impl Library {
         }
         // A part that is one element in every variant, naming no primary,
         // has that element as its primary: `D1`, not `D1.D`.
-        let one = |b: &Body| b.components.len() == 1 && b.instances.is_empty();
+        let one = |b: &Variant| b.components.len() == 1 && b.instances.is_empty();
         if is_part
             && one(&own)
             && variants.values().all(one)
@@ -593,36 +579,12 @@ impl Library {
         }
         let block = Block {
             ports: ports.clone(),
-            components: own.components,
-            instances: own.instances,
-            parts: own.parts,
-            bindings: own.bindings,
-            provenance: own.provenance,
-            primary: own.primary,
+            body: own,
             base_variant,
             default_variant,
             params: file.params,
-            variants: variants
-                .into_iter()
-                .map(|(k, b)| {
-                    (
-                        k,
-                        Variant {
-                            ports: ports.clone(),
-                            components: b.components,
-                            instances: b.instances,
-                            parts: b.parts,
-                            bindings: b.bindings,
-                            provenance: b.provenance,
-                            primary: b.primary,
-                            when: b.when,
-                            model_ref: b.model_ref,
-                        },
-                    )
-                })
-                .collect(),
+            variants,
             derived: file.derived,
-            when: own.when,
             part_bindings,
             part: Some(Part {
                 value,
@@ -706,7 +668,7 @@ impl Library {
     /// Where `name`'s variant `variant` (its own body included) came
     /// from, when its file says.
     pub fn provenance(&self, name: &str, variant: &str) -> Option<&Provenance> {
-        self.blocks.get(name)?.variant(variant)?.provenance
+        self.blocks.get(name)?.variant(variant)?.provenance.as_ref()
     }
 }
 
@@ -805,8 +767,8 @@ fn read_body(
     instances: Vec<InstanceFile>,
     parts: BTreeMap<String, toml::Value>,
     defaults: &Scope,
-) -> Result<Body, String> {
-    let mut body = Body::default();
+) -> Result<Variant, String> {
+    let mut body = Variant::default();
     for (id, part) in parts {
         let part = read_checked(part).map_err(|e| format!("[parts.{id}] {e}"))?;
         body.parts.insert(id, part);
@@ -1037,7 +999,7 @@ impl Circuit {
                 .get(&name)
                 .ok_or_else(|| LibraryError::Unknown(name.clone()))?
                 .clone();
-            todo.extend(block.instances.iter().map(|i| i.block.clone()));
+            todo.extend(block.body.instances.iter().map(|i| i.block.clone()));
             for v in block.variants.values() {
                 todo.extend(v.instances.iter().map(|i| i.block.clone()));
             }
@@ -1059,7 +1021,7 @@ impl Circuit {
             // A named variant replaces the block's own body.
             match block.variants.get(&vname) {
                 Some(v) => stack.extend(v.instances.iter().cloned()),
-                None => stack.extend(block.instances.iter().cloned()),
+                None => stack.extend(block.body.instances.iter().cloned()),
             }
         }
         let top_variant = needed[&instance.block]
@@ -1069,17 +1031,17 @@ impl Circuit {
         let mut globals: Vec<ModelGlobal> = Vec::new();
         let mut warnings = Vec::new();
         for (name, vname) in &picks {
-            let Some(v) = needed.get_mut(name).and_then(|b| b.variants.get_mut(vname)) else {
+            let Some(b) = needed.get_mut(name) else {
                 continue;
             };
-            let Some(m) = v
-                .model_ref
-                .clone()
-                .filter(|_| v.components.is_empty() && v.instances.is_empty())
-            else {
+            let ports = b.ports.clone();
+            let Some(v) = b.variants.get_mut(vname) else {
                 continue;
             };
-            match self.read_model(library, name, vname, &m, &v.ports) {
+            let Some(m) = v.model_ref.clone().filter(|_| v.is_unloaded()) else {
+                continue;
+            };
+            match self.read_model(library, name, vname, &m, &ports) {
                 Ok(read) => {
                     v.components = read.components;
                     v.instances = read.instances;
@@ -1101,7 +1063,7 @@ impl Circuit {
                         .blocks
                         .get(name)
                         .and_then(|b| b.variants.get(vname))
-                        .is_some_and(|v| !(v.components.is_empty() && v.instances.is_empty()));
+                        .is_some_and(|v| !v.is_unloaded());
                     if !loaded {
                         return Err(LibraryError::Model {
                             name: name.clone(),
@@ -1210,7 +1172,7 @@ impl Circuit {
             .blocks
             .into_iter()
             .map(|(name, mut b)| {
-                for i in &mut b.instances {
+                for i in &mut b.body.instances {
                     i.block = format!("{prefix}{}", i.block);
                 }
                 (format!("{prefix}{name}"), b)
@@ -1266,7 +1228,7 @@ impl Circuit {
         });
 
         // A port with no part pin leaks to ground, as an open IC pin does.
-        let mut components = top.components;
+        let mut components = top.body.components;
         let ground = if pins.contains(&self.ground_node) {
             format!("{SHARED_NET}{}", self.ground_node)
         } else {
@@ -1289,7 +1251,7 @@ impl Circuit {
         }
         Ok(ReadModel {
             components,
-            instances: top.instances,
+            instances: top.body.instances,
             blocks,
             globals: model.globals,
             warnings,
@@ -1365,7 +1327,7 @@ impl ModelGlobal {
                         .any(|n| *n == self.net)
                 })
         };
-        (uses(&block.components, &block.instances) && !declared(name))
+        (uses(&block.body.components, &block.body.instances) && !declared(name))
             || block.variants.iter().any(|(vname, v)| {
                 uses(&v.components, &v.instances) && !declared(&format!("{name}:{vname}:"))
             })

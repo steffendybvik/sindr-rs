@@ -260,7 +260,7 @@ fn forward_defined_subckt() {
                .end\n";
     let nl = parse_str(src).expect("parse forward-defined subckt");
     assert_eq!(nl.circuit.instances.len(), 1);
-    assert_eq!(nl.circuit.blocks["mysub"].components[0].id(), "r1");
+    assert_eq!(nl.circuit.blocks["mysub"].body.components[0].id(), "r1");
     let flat = nl.circuit.flatten().expect("flatten");
     assert!(flat.components.iter().any(|c| c.id() == "x1.r1"));
 }
@@ -462,10 +462,10 @@ fn subckt_structure_survives_parsing() {
     assert_eq!(c.instances[0].nodes, ["in", "mid"]);
     let block = &c.blocks["rcfilter"];
     assert_eq!(block.ports, ["a", "b"]);
-    assert_eq!(block.components[0].nodes(), ["a", "b"]);
-    assert_relative_eq!(resistor_value(&block.components[0]), 1_000.0);
+    assert_eq!(block.body.components[0].nodes(), ["a", "b"]);
+    assert_relative_eq!(resistor_value(&block.body.components[0]), 1_000.0);
     assert_relative_eq!(
-        resistor_value(&c.blocks["rcfilter_2"].components[0]),
+        resistor_value(&c.blocks["rcfilter_2"].body.components[0]),
         2_000.0
     );
 }
@@ -593,11 +593,17 @@ fn nested_instances_group_under_their_own_parent() {
     assert_ne!(placed[0], placed[2]);
     let (shared, other) = (&c.blocks[placed[0]], &c.blocks[placed[2]]);
     for block in [shared, other] {
-        let ids: Vec<&str> = block.instances.iter().map(|i| i.id.as_str()).collect();
+        let ids: Vec<&str> = block.body.instances.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["xa", "xb"]);
     }
-    assert_eq!(shared.instances[1].block, other.instances[1].block);
-    assert_ne!(shared.instances[0].block, other.instances[0].block);
+    assert_eq!(
+        shared.body.instances[1].block,
+        other.body.instances[1].block
+    );
+    assert_ne!(
+        shared.body.instances[0].block,
+        other.body.instances[0].block
+    );
     // Two outer bodies and three inner ones (w = 1, 2 and 5).
     assert_eq!(c.blocks.len(), 5);
 }
@@ -619,10 +625,10 @@ fn nested_subckts_keep_their_nesting() {
                .end\n";
     let nl = parse_str(src).expect("parse");
     let stage = &nl.circuit.blocks["stage"];
-    assert_eq!(stage.instances.len(), 1);
-    assert_eq!(stage.instances[0].block, "inner");
-    assert_eq!(stage.instances[0].nodes, ["p", "n"]);
-    assert_eq!(stage.components[0].id(), "r3");
+    assert_eq!(stage.body.instances.len(), 1);
+    assert_eq!(stage.body.instances[0].block, "inner");
+    assert_eq!(stage.body.instances[0].nodes, ["p", "n"]);
+    assert_eq!(stage.body.components[0].id(), "r3");
 
     let flat = nl.circuit.flatten().expect("flatten");
     let mut ids: Vec<&str> = flat.components.iter().map(|c| c.id()).collect();
@@ -666,7 +672,10 @@ fn global_nets_reach_into_subckts() {
     ] {
         assert!(nl.warnings.is_empty(), "{:?}", nl.warnings);
         assert_eq!(nl.circuit.globals, ["vcc", "vee"]);
-        assert_eq!(nl.circuit.blocks["amp"].components[0].nodes(), ["vcc", "o"]);
+        assert_eq!(
+            nl.circuit.blocks["amp"].body.components[0].nodes(),
+            ["vcc", "o"]
+        );
         assert!(nl.source_map.keys().all(|k| !k.ends_with(".vcc")));
         assert!(nl.source_map.keys().all(|k| !k.ends_with(".vee")));
 

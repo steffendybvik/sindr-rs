@@ -356,25 +356,30 @@ fn temperature_sweep_moves_the_ambient_of_self_heated_parts() {
     c.parts.insert("D1".into(), heated());
     let mut block = Block {
         ports: vec!["k".into()],
-        components: vec![led("D2", "k")],
+        body: Variant {
+            components: vec![led("D2", "k")],
+            ..Variant::default()
+        },
         ..Block::default()
     };
-    block.parts.insert("D2".into(), heated());
+    block.body.parts.insert("D2".into(), heated());
     c.blocks.insert("lamp".into(), block);
     c.instances.push(Instance::new("X1", "lamp", ["b"]));
     let mut variant = Variant {
-        ports: vec!["k".into()],
         components: vec![led("D3", "k")],
         ..Variant::default()
     };
     variant.parts.insert("D3".into(), heated());
     let mut block = Block {
         ports: vec!["k".into()],
-        components: vec![CircuitElement::Resistor(Resistor {
-            id: "R1".into(),
-            nodes: ["k".into(), "0".into()],
-            resistance: 1e3,
-        })],
+        body: Variant {
+            components: vec![CircuitElement::Resistor(Resistor {
+                id: "R1".into(),
+                nodes: ["k".into(), "0".into()],
+                resistance: 1e3,
+            })],
+            ..Variant::default()
+        },
         ..Block::default()
     };
     block.variants.insert("heated".into(), variant);

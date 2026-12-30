@@ -19,6 +19,7 @@ use sindr::element::{
     Battery, Capacitor, Crystal, DigitalPin, Diode, FerriteBead, Inductor, PinMode, PinModel, Pull,
     Resistor, SwitchSpdt, Varactor, VoltageSource,
 };
+use sindr::Variant;
 use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
@@ -160,21 +161,24 @@ fn elements_the_examples_leave_out() {
 fn hierarchy() -> Circuit {
     let mut divider = Block {
         ports: vec!["top".into(), "mid".into(), "bot".into()],
-        components: vec![
-            CircuitElement::Resistor(Resistor {
-                id: "R1".into(),
-                nodes: ["top".into(), "mid".into()],
-                resistance: 1e3,
-            }),
-            CircuitElement::Resistor(Resistor {
-                id: "R2".into(),
-                nodes: ["mid".into(), "bot".into()],
-                resistance: 2e3,
-            }),
-        ],
+        body: Variant {
+            components: vec![
+                CircuitElement::Resistor(Resistor {
+                    id: "R1".into(),
+                    nodes: ["top".into(), "mid".into()],
+                    resistance: 1e3,
+                }),
+                CircuitElement::Resistor(Resistor {
+                    id: "R2".into(),
+                    nodes: ["mid".into(), "bot".into()],
+                    resistance: 2e3,
+                }),
+            ],
+            ..Variant::default()
+        },
         ..Block::default()
     };
-    divider.parts.insert(
+    divider.body.parts.insert(
         "R1".into(),
         Part {
             ratings: Ratings {
@@ -302,4 +306,21 @@ fn every_result_type() {
         "temperature sweep",
         &temperature_sweep(&c, &TempSweepConfig::new(250.0, 350.0, 3)).unwrap(),
     );
+}
+
+#[test]
+fn a_block_s_own_body_sits_in_the_block_s_json() {
+    // As 0.3 wrote it: the body's fields on the block, ports on each variant.
+    let json = r#"{"ground_node": "0", "components": [],
+        "blocks": {"load": {"ports": ["a"],
+            "components": [{"type": "resistor", "id": "R1", "nodes": ["a", "0"], "resistance": 1000}],
+            "variants": {"big": {"ports": ["a"],
+                "components": [{"type": "resistor", "id": "R1", "nodes": ["a", "0"], "resistance": 2000}]}}}}}"#;
+    let c: Circuit = serde_json::from_str(json).unwrap();
+    let block = &c.blocks["load"];
+    assert_eq!(block.body.components[0].id(), "R1");
+    assert_eq!(block.variants["big"].components.len(), 1);
+    let out = serde_json::to_value(&c).unwrap();
+    assert!(out["blocks"]["load"]["components"].is_array());
+    assert!(out["blocks"]["load"].get("body").is_none());
 }

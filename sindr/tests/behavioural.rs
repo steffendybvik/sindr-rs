@@ -6,6 +6,7 @@ use sindr::ac_analysis::{solve_ac, AcConfig};
 use sindr::element::{Behavioural, Resistor, VoltageSource};
 use sindr::expression::Expression;
 use sindr::DcSweepAxis;
+use sindr::Variant;
 use sindr::{
     dc_sweep, solve_op, solve_transient, BehaviouralOutput, Block, Circuit, CircuitElement,
     Instance, SimError, TransientConfig,
@@ -182,11 +183,14 @@ fn transient_reads_time() {
 fn hierarchy_renames_what_the_expression_reads() {
     let block = Block {
         ports: vec!["in".into(), "out".into()],
-        components: vec![
-            v("vref", "ref", "0", 2.0),
-            r("rref", "ref", "0", 1e3),
-            b("bx", "out", "0", V, "v(in)*v(ref) + 1k*i(vref)"),
-        ],
+        body: Variant {
+            components: vec![
+                v("vref", "ref", "0", 2.0),
+                r("rref", "ref", "0", 1e3),
+                b("bx", "out", "0", V, "v(in)*v(ref) + 1k*i(vref)"),
+            ],
+            ..Variant::default()
+        },
         ..Default::default()
     };
     let c = Circuit {

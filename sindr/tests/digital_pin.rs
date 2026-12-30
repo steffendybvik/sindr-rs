@@ -7,6 +7,7 @@ use sindr::devices::led::led_params_from_str;
 use sindr::element::{
     Capacitor, DigitalPin, Led, LogicLevel, PinMode, PinModel, Pull, Resistor, VoltageSource,
 };
+use sindr::Variant;
 use sindr::{
     check_ratings, solve_circuit, validate_circuit, Circuit, CircuitElement, DiodeModel, Edge,
     Event, Param, Part, RatingStatus, Ratings, SimError, SimulationResult, TransientConfig,
@@ -403,10 +404,13 @@ fn ports_are_scoped_per_instance() {
     p.port = Some("PORTB".into());
     let mut mcu = Block {
         ports: vec!["vdd".into(), "pad".into()],
-        components: vec![CircuitElement::DigitalPin(p)],
+        body: Variant {
+            components: vec![CircuitElement::DigitalPin(p)],
+            ..Variant::default()
+        },
         ..Block::default()
     };
-    mcu.parts.insert(
+    mcu.body.parts.insert(
         "PORTB".into(),
         Part {
             ratings: Ratings {
