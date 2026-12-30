@@ -1960,7 +1960,8 @@ fn parse_one_card_local(text: &str) -> Result<RawCard, LocalError> {
             'd' => parse_diode(&mut input),
             'q' => parse_bjt(&mut input),
             'x' => parse_subckt_instance(&mut input),
-            'e' | 'g' | 'f' | 'h' => {
+            // E, F, G, H: the controlled sources.
+            'e'..='h' => {
                 let form = behavioural_form(trimmed);
                 if form == Some("POLY") {
                     let parsed = parse_poly(&mut input);
