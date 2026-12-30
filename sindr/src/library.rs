@@ -94,7 +94,8 @@ use serde::Deserialize;
 use crate::circuit::{Circuit, CircuitElement};
 use crate::design::{
     check_params, Binding, Block, BlockParam, Instance, Limit, LimitKind, ModelRef, ModelSource,
-    ParamValue, Part, PartBinding, Pin, PinKind, Provenance, Ratings, Resolved, Scope, Variant,
+    ParamValue, Part, PartBinding, PartKind, Pin, PinKind, Provenance, Ratings, Resolved, Scope,
+    Variant,
 };
 use crate::import::ImportWarning;
 
@@ -581,11 +582,6 @@ impl Library {
         if let Some(d) = header.datasheet {
             fields.entry("datasheet".into()).or_insert(d);
         }
-        if !is_part {
-            fields
-                .entry("kind".into())
-                .or_insert_with(|| "module".into());
-        }
         let block = Block {
             ports: ports.clone(),
             body: own,
@@ -596,6 +592,11 @@ impl Library {
             derived: file.derived,
             part_bindings,
             part: Some(Part {
+                kind: if is_part {
+                    PartKind::Component
+                } else {
+                    PartKind::Module
+                },
                 value,
                 symbol: header.symbol,
                 footprint: header.footprint,

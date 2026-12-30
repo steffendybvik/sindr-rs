@@ -721,6 +721,12 @@ impl Binding {
 #[cfg_attr(feature = "serde", serde(default))]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Part {
+    /// A component or a module (a board of parts).
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "PartKind::is_component")
+    )]
+    pub kind: PartKind,
     /// Reference designator (`"R1"`). `None` means the element id is the
     /// reference.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
@@ -781,6 +787,9 @@ impl Part {
                 mine.clone_from(theirs);
             }
         }
+        if self.kind == PartKind::Component {
+            self.kind = other.kind;
+        }
         or(&mut self.reference, &other.reference);
         or(&mut self.value, &other.value);
         or(&mut self.symbol, &other.symbol);
@@ -810,6 +819,27 @@ impl Part {
         own.limits
             .retain(|l| !self.limits.iter().any(|g| g.replaces(l)));
         self.join(&own, |given, _| given);
+    }
+}
+
+/// What a [`Part`] is: [`Part::kind`].
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PartKind {
+    /// A component: a resistor, a transistor, an IC.
+    #[default]
+    Component,
+    /// A module: a board of parts, bought or placed as one.
+    Module,
+}
+
+impl PartKind {
+    #[cfg(feature = "serde")]
+    fn is_component(&self) -> bool {
+        *self == PartKind::Component
     }
 }
 

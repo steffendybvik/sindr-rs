@@ -146,6 +146,9 @@ fn ratings_come_from_the_part_file() {
 #[test]
 fn a_module_with_a_parameter_and_two_variants() {
     let lib = library();
+    let kind = |name: &str| lib.get(name).unwrap().part.as_ref().unwrap().kind;
+    assert_eq!(kind("LDO-ADJ-BOARD"), sindr::PartKind::Module);
+    assert_eq!(kind("D-SS-100V"), sindr::PartKind::Component);
     let build = |variant: Option<&str>, vout: f64| {
         let mut c = Circuit::new(
             "gnd",
