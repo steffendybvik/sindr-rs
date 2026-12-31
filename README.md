@@ -13,6 +13,7 @@ A circuit simulator you embed in Rust: build a circuit as a typed value, solve i
 - **Pure Rust, no C.** No `unsafe` in any crate (each has `#![forbid(unsafe_code)]`), no libngspice to install, no global state: run as many simulations in parallel threads as you like.
 - **Builds for WebAssembly.** `wasm32-unknown-unknown` with every feature on, so the same engine runs in a web app.
 - **Answers design questions.** `check_ratings` says whether each part stays inside its absolute maximum ratings, self-heating flags thermal runaway, and `check_specs` turns `.meas`-style measurements into pass/fail with margins.
+- **Parts and modules from files.** Describe a part or a board in TOML, with its pins, parameters, ratings and limits, and place it by name with [`sindr::library`](./sindr/README.md#parts-and-modules-from-files).
 - **Real parts as primitives.** 39 element types: the usual R, L, C, sources and semiconductors, plus LEDs, zeners, linear and switching regulators, op-amps, comparators, relays, fuses, switches, potentiometers, thermistors, photoresistors, transformers, batteries, crystals, ferrite beads, DC motors, MCU pins and logic gates.
 - **Checked against ngspice.** Every analysis ngspice also runs, except `.tf`, has golden cases solved by both (below).
 
@@ -20,7 +21,7 @@ A circuit simulator you embed in Rust: build a circuit as a typed value, solve i
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
 How much current does a red LED draw from 5 V through 220 Ω?
@@ -61,7 +62,7 @@ fn main() -> Result<(), sindr::SimError> {
 }
 ```
 
-More in [`sindr/examples/`](./sindr/examples): RC transient, BJT amplifier, Bode plot, DC sweep, a SPICE deck.
+More in [`sindr/examples/`](./sindr/examples): RC transient, BJT amplifier, Bode plot, DC sweep, parts from files, a SPICE deck.
 
 ## Crates
 
@@ -86,7 +87,7 @@ Each analysis but `.tf` is checked against [ngspice](https://ngspice.sourceforge
 | Temperature sweep | 4 | 8e-7 | — |
 | AC | 15 | 3e-6 | 1e-4° phase |
 | Diode charge (AC) | 2 | 2e-4 | — |
-| Noise | 6 | 1e-6 | — |
+| Noise | 11 | 3e-6 | — |
 | Pole-zero | 2 | 1e-9 | — |
 | Transient | 16 | 3e-3 | 2.6 % of full scale |
 <!-- accuracy:end -->
@@ -100,6 +101,7 @@ Medians on an Apple M1 Pro, release build, one thread ([details](./sindr/README.
 | Circuit | Time |
 |---|---:|
 | Operating point, 100 diodes and resistors | 0.31 ms |
+| Same, re-solved after one resistor changes (`OpSession`) | 0.09 ms |
 | Transient, 100-stage RC ladder, 200 steps | 6.6 ms |
 | Half-wave rectifier, five 50 Hz cycles (5 000 steps) | 8 ms |
 
@@ -157,7 +159,7 @@ A SPICE3 netlist parser ships inside `sindr` as the `spice` feature, on by defau
 
 ```toml
 [dependencies]
-sindr = "0.3"
+sindr = "0.4"
 ```
 
 ```rust,ignore
@@ -177,7 +179,7 @@ cargo run --example parse_netlist
 
 ## Status
 
-`0.3.2`, [published on crates.io](https://crates.io/crates/sindr). Until 1.0, a breaking change bumps the minor version (`0.4.0`) and anything else the patch (`0.3.3`), so `sindr = "0.3"` never breaks on `cargo update`. The road to 1.0 is in [`ROADMAP.md`](./ROADMAP.md).
+`0.4.0`, [published on crates.io](https://crates.io/crates/sindr). Until 1.0, a breaking change bumps the minor version (`0.5.0`) and anything else the patch (`0.4.1`), so `sindr = "0.4"` never breaks on `cargo update`. The road to 1.0 is in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Scope & limitations
 

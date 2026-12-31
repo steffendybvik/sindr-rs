@@ -302,7 +302,8 @@ pub(crate) enum AcSweepKind {
     Lin,
 }
 
-/// Parameter expression: numbers, references, and arithmetic.
+/// Parameter expression: numbers, references, arithmetic, function calls,
+/// comparisons and `?:`, as ngspice's `.param` takes them.
 #[derive(Debug, Clone)]
 pub(crate) enum ParamExpr {
     Number(f64),
@@ -310,6 +311,27 @@ pub(crate) enum ParamExpr {
     BinOp(Box<ParamExpr>, BinOp, Box<ParamExpr>),
     Pow(Box<ParamExpr>, Box<ParamExpr>),
     Neg(Box<ParamExpr>),
+    /// `sqrt(x)`, `pow(a, b)`, …: the B-source function table.
+    Call(crate::expression::Func, Vec<ParamExpr>),
+    /// A comparison or `&&` / `||`: 1 for true, 0 for false.
+    Logic(Box<ParamExpr>, LogicOp, Box<ParamExpr>),
+    /// `!x`: 1 when `x` is 0, else 0.
+    Not(Box<ParamExpr>),
+    /// `c ? a : b`.
+    Cond(Box<ParamExpr>, Box<ParamExpr>, Box<ParamExpr>),
+}
+
+/// Comparison or logical operator inside [`ParamExpr`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogicOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
 }
 
 /// Binary arithmetic operator inside [`ParamExpr`].

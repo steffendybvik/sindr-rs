@@ -9,7 +9,6 @@
 
 use std::fmt::Display;
 
-use crate::circuit::CircuitElement;
 use crate::error::SimError;
 use crate::handle::NodeId;
 use crate::node_map::Read;
@@ -344,98 +343,6 @@ pub use vcvs::Vcvs;
 pub use voltage_regulator::VoltageRegulator;
 pub use voltage_source::VoltageSource;
 pub use zener_diode::ZenerDiode;
-
-impl CircuitElement {
-    /// The element's [`Device`].
-    pub(crate) fn device(&self) -> &dyn Device {
-        match self {
-            CircuitElement::Resistor(d) => d,
-            CircuitElement::VoltageSource(d) => d,
-            CircuitElement::CurrentSource(d) => d,
-            CircuitElement::Switch(d) => d,
-            CircuitElement::Capacitor(d) => d,
-            CircuitElement::Battery(d) => d,
-            CircuitElement::Inductor(d) => d,
-            CircuitElement::Diode(d) => d,
-            CircuitElement::Led(d) => d,
-            CircuitElement::Bjt(d) => d,
-            CircuitElement::Mosfet(d) => d,
-            CircuitElement::Jfet(d) => d,
-            CircuitElement::Vcvs(d) => d,
-            CircuitElement::Vccs(d) => d,
-            CircuitElement::Ccvs(d) => d,
-            CircuitElement::Cccs(d) => d,
-            CircuitElement::Pushbutton(d) => d,
-            CircuitElement::Relay(d) => d,
-            CircuitElement::Photoresistor(d) => d,
-            CircuitElement::Potentiometer(d) => d,
-            CircuitElement::ZenerDiode(d) => d,
-            CircuitElement::OpAmp(d) => d,
-            CircuitElement::Comparator(d) => d,
-            CircuitElement::SchottkyDiode(d) => d,
-            CircuitElement::Thermistor(d) => d,
-            CircuitElement::Photodiode(d) => d,
-            CircuitElement::Varactor(d) => d,
-            CircuitElement::Igbt(d) => d,
-            CircuitElement::Transformer(d) => d,
-            CircuitElement::Fuse(d) => d,
-            CircuitElement::VoltageRegulator(d) => d,
-            CircuitElement::SwitchSpdt(d) => d,
-            CircuitElement::Crystal(d) => d,
-            CircuitElement::FerriteBead(d) => d,
-            CircuitElement::Behavioural(d) => d,
-            CircuitElement::DigitalPin(d) => d,
-            CircuitElement::DcMotor(d) => d,
-            CircuitElement::LogicGate(d) => d,
-            CircuitElement::SwitchingRegulator(d) => d,
-        }
-    }
-
-    /// The element's [`Device`], for renaming its id and nets.
-    pub(crate) fn device_mut(&mut self) -> &mut dyn Device {
-        match self {
-            CircuitElement::Resistor(d) => d,
-            CircuitElement::VoltageSource(d) => d,
-            CircuitElement::CurrentSource(d) => d,
-            CircuitElement::Switch(d) => d,
-            CircuitElement::Capacitor(d) => d,
-            CircuitElement::Battery(d) => d,
-            CircuitElement::Inductor(d) => d,
-            CircuitElement::Diode(d) => d,
-            CircuitElement::Led(d) => d,
-            CircuitElement::Bjt(d) => d,
-            CircuitElement::Mosfet(d) => d,
-            CircuitElement::Jfet(d) => d,
-            CircuitElement::Vcvs(d) => d,
-            CircuitElement::Vccs(d) => d,
-            CircuitElement::Ccvs(d) => d,
-            CircuitElement::Cccs(d) => d,
-            CircuitElement::Pushbutton(d) => d,
-            CircuitElement::Relay(d) => d,
-            CircuitElement::Photoresistor(d) => d,
-            CircuitElement::Potentiometer(d) => d,
-            CircuitElement::ZenerDiode(d) => d,
-            CircuitElement::OpAmp(d) => d,
-            CircuitElement::Comparator(d) => d,
-            CircuitElement::SchottkyDiode(d) => d,
-            CircuitElement::Thermistor(d) => d,
-            CircuitElement::Photodiode(d) => d,
-            CircuitElement::Varactor(d) => d,
-            CircuitElement::Igbt(d) => d,
-            CircuitElement::Transformer(d) => d,
-            CircuitElement::Fuse(d) => d,
-            CircuitElement::VoltageRegulator(d) => d,
-            CircuitElement::SwitchSpdt(d) => d,
-            CircuitElement::Crystal(d) => d,
-            CircuitElement::FerriteBead(d) => d,
-            CircuitElement::Behavioural(d) => d,
-            CircuitElement::DigitalPin(d) => d,
-            CircuitElement::DcMotor(d) => d,
-            CircuitElement::LogicGate(d) => d,
-            CircuitElement::SwitchingRegulator(d) => d,
-        }
-    }
-}
 
 /// Value checks for [`Device::validate`], each failing with a
 /// [`SimError::InvalidComponent`] that names the component, the field and

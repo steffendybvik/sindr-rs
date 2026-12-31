@@ -23,6 +23,7 @@
       ],
       "parts": {
         "R1": {
+          "kind": "component",
           "ratings": {
             "power": 0.25
           }

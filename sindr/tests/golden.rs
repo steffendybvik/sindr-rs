@@ -1230,6 +1230,22 @@ fn noise_diode_rs() {
     );
 }
 
+/// The same diode at 400 K from its `temp=`: IS and kT/q move the bias
+/// point, and RS's thermal noise is at the diode's 400 K, as ngspice puts
+/// it. No CJO, which ngspice scales with temperature and sindr doesn't.
+#[test]
+fn noise_diode_hot() {
+    let result = noise(&parse("noise_diode_hot"), "v1", "a", 5, (10.0, 1e9));
+    check_noise(
+        "noise_diode_hot",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
 /// Band totals with shot and 1/f noise on a decade grid: each source is
 /// integrated on its own and the powers summed, as ngspice does.
 #[test]
@@ -1295,6 +1311,67 @@ fn noise_bjt_ce() {
     let result = noise(&parse("noise_bjt_ce"), "vin", "c", 5, (10.0, 100e3));
     check_noise(
         "noise_bjt_ce",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
+/// Level-1 MOSFET channel noise, `(8/3)·kT·gm`, through a common-source stage.
+#[test]
+fn noise_mosfet_cs() {
+    let result = noise(&parse("noise_mosfet_cs"), "vin", "d", 5, (10.0, 100e3));
+    check_noise(
+        "noise_mosfet_cs",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
+/// JFET channel noise, `(8/3)·kT·gm`, through a self-biased common-source stage.
+#[test]
+fn noise_jfet_cs() {
+    let result = noise(&parse("noise_jfet_cs"), "vin", "d", 5, (10.0, 100e3));
+    check_noise(
+        "noise_jfet_cs",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
+/// Base flicker noise `KF·Ib^AF/f` dominating the low end, its corner inside
+/// the sweep.
+#[test]
+fn noise_bjt_flicker() {
+    let result = noise(&parse("noise_bjt_flicker"), "vin", "c", 10, (1.0, 100e3));
+    check_noise(
+        "noise_bjt_flicker",
+        &result,
+        Tol {
+            rel: 1e-5,
+            abs: 0.0,
+        },
+    );
+}
+
+/// A Q ≈ 100 tank swept linearly through its 160 Hz-wide peak, where the
+/// density moves fastest between points.
+#[test]
+fn noise_rlc_highq() {
+    let config =
+        NoiseConfig::new("t", "vin", 15e3, 16.8e3, 201).with_spacing(FrequencySpacing::Linear);
+    let result =
+        solve_noise(&parse("noise_rlc_highq"), &config).unwrap_or_else(|e| panic!("noise: {e}"));
+    check_noise(
+        "noise_rlc_highq",
         &result,
         Tol {
             rel: 1e-5,
@@ -1851,6 +1928,13 @@ fn tran_flasher() {
         .unwrap_or_else(|e| panic!("{case}: {e}"))
         .transient
         .unwrap();
+    // Each edge is a run of steps Newton can't take; cutting them by 8 and
+    // holding the next step keeps that to ~150 failures (halving took 321).
+    assert!(
+        tran.stats.newton_rejections < 200,
+        "{case}: {:?}",
+        tran.stats
+    );
     let time: Vec<f64> = tran.timesteps.iter().map(|s| s.time).collect();
     let node =
         |n: &str| -> Vec<f64> { tran.timesteps.iter().map(|s| s.node_voltages[n]).collect() };

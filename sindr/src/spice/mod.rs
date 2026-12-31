@@ -230,8 +230,13 @@
 //! `^` groups to the left in both, as in ngspice: `{2^3^2}` is 64 and
 //! `{2^-3^2}` is (2^−3)^2. A `.param` value may also be written without
 //! braces (`.param p = -2^2`), and `gnd` is ground, the same net as `0`.
+//! A `{…}` value also takes the B-source functions plus `int` and `nint`,
+//! comparisons, `&&`, `||`, `!` and `c ? a : b` (`{w > 1u ? 2 : sqrt(w)}`),
+//! as ngspice's `.param` does; there `pwr(x, y)` is |x|^y, as in ngspice,
+//! and a function with no real value (`sqrt(-1)`) is an error.
 //! Expressions may nest at most 256 levels deep, each operator of a chain
-//! (`1+1+…`) counting as a level. A value that evaluates to NaN or ±∞ (`1e400`,
+//! (`1+1+…`) counting as a level and each pair of parentheses as three (so
+//! about 85 of them). A value that evaluates to NaN or ±∞ (`1e400`,
 //! `{1/0}`) is an error at its line.
 //!
 //! Analysis cards are checked as they are read: a `.dc` must sweep one or

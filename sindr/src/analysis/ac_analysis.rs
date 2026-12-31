@@ -456,7 +456,9 @@ fn stamp_complex_conductance(
 
 /// `circuit` with each self-heated device at the junction temperature its
 /// operating point `dc` balanced at, so it linearises where it is biased
-/// rather than at ambient. Borrowed unchanged when nothing is heated.
+/// rather than at ambient. An element takes its nearest heated part's
+/// temperature (`X1.U1.Q2` that of `X1`), as the thermal solve heats it.
+/// Borrowed unchanged when nothing is heated.
 pub(crate) fn at_junction_temperatures<'a>(
     circuit: &'a Circuit,
     dc: &crate::SimulationResult,
@@ -466,7 +468,7 @@ pub(crate) fn at_junction_temperatures<'a>(
     }
     let mut heated = circuit.clone();
     for element in &mut heated.components {
-        let Some(&t) = dc.junction_temperatures.get(element.id()) else {
+        let Some(t) = crate::thermal::junction_of(&dc.junction_temperatures, element.id()) else {
             continue;
         };
         if let Some(temperature) = crate::thermal::temperature_mut(element) {

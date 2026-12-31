@@ -25,7 +25,8 @@ pub struct Led {
     /// Emission colour, any case: `"red"`, `"orange"`, `"amber"`,
     /// `"yellow"`, `"green"`, `"blue"` or `"white"`
     /// ([`led::COLORS`](sindr_devices::led::COLORS)); sets the forward
-    /// voltage drop. Any other name is red.
+    /// voltage drop. Any other name is red, and so is the default.
+    #[cfg_attr(feature = "serde", serde(default = "red"))]
     pub color: String,
     /// Junction temperature (K), positive and finite. Default 300.15 K.
     /// Sets IS (SPICE temperature scaling) and the thermal voltage kT/q.
@@ -104,4 +105,9 @@ impl Device for Led {
         }
         deck.diode(&self.id, name, &self.nodes, model, self.temperature)
     }
+}
+
+#[cfg(feature = "serde")]
+fn red() -> String {
+    "red".into()
 }

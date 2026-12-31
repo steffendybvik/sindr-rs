@@ -20,6 +20,8 @@ pub struct Switch {
     /// Terminals `[a, b]`.
     pub nodes: [NodeId; 2],
     /// When true the switch conducts (closed); when false it is open.
+    /// Default open.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub closed: bool,
 }
 

@@ -1,0 +1,7 @@
+noise: parallel RLC tank at 15.9 kHz, Q = 100, driven through 1 Meg
+VIN in 0 0
+RIN in t 1meg
+L1 t 0 1m
+C1 t 0 100n
+RP t 0 10k
+.end

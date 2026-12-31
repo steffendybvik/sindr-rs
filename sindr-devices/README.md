@@ -32,7 +32,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-sindr-devices = "0.3"
+sindr-devices = "0.4"
 ```
 
 Two-terminal companions return `(g_eq, i_eq)`: the linearised conductance (S)
@@ -144,5 +144,5 @@ assert!(r_85c < 10_000.0 && r_dim > 1_000.0);
 
 ```toml
 # Without serde or JSON Schema:
-sindr-devices = { version = "0.3", default-features = false }
+sindr-devices = { version = "0.4", default-features = false }
 ```

@@ -20,6 +20,7 @@ use crate::spice::export::{num, unsupported, Deck, ExportError};
 /// MOSFET transistor (3 terminals: gate, drain, source; the body is tied
 /// to the source).
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(from = "MosfetFields"))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mosfet {
@@ -29,7 +30,9 @@ pub struct Mosfet {
     pub nodes: [NodeId; 3], // [gate, drain, source]
     /// Channel type (NMOS or PMOS).
     pub kind: MosfetKind,
-    /// Model parameters (threshold voltage, transconductance, etc.).
+    /// Model parameters (threshold voltage, transconductance, etc.). Left
+    /// out of JSON, they are [`Mosfet::default_params`] for `kind`: a PMOS
+    /// gets a negative threshold, not the NMOS set.
     #[cfg_attr(feature = "serde", serde(default))]
     pub params: MosfetParams,
     /// Optional parasitic capacitances (Cgs, Cgd). None = no parasitic caps (default).
@@ -51,6 +54,71 @@ pub struct Mosfet {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub body_diode: Option<DiodeModel>,
+}
+
+impl Mosfet {
+    /// A MOSFET with `kind`'s [default parameters](Self::default_params),
+    /// no parasitic capacitances and no body diode.
+    pub fn new(id: impl Into<String>, [g, d, s]: [NodeId; 3], kind: MosfetKind) -> Self {
+        Self {
+            id: id.into(),
+            nodes: [g, d, s],
+            kind,
+            params: Self::default_params(kind),
+            parasitic_caps: None,
+            body_diode: None,
+        }
+    }
+
+    /// The parameters a MOSFET of `kind` defaults to: a small-signal
+    /// enhancement device, [`MosfetParams::default`] for NMOS (threshold
+    /// 0.7 V) and [`MosfetParams::default_pmos`] for PMOS (−0.7 V).
+    pub fn default_params(kind: MosfetKind) -> MosfetParams {
+        match kind {
+            MosfetKind::Nmos => MosfetParams::default(),
+            MosfetKind::Pmos => MosfetParams::default_pmos(),
+        }
+    }
+}
+
+/// What a [`Mosfet`] reads from JSON: `params` may be left out, and then
+/// comes from `kind`, which a plain `#[serde(default)]` can't see.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(rename = "Mosfet"))]
+struct MosfetFields {
+    /// Unique component identifier.
+    id: String,
+    /// Terminals `[gate, drain, source]`.
+    nodes: [NodeId; 3],
+    /// Channel type (NMOS or PMOS).
+    kind: MosfetKind,
+    /// Model parameters (threshold voltage, transconductance, etc.). Left
+    /// out, the defaults for `kind`: a PMOS gets a negative threshold.
+    #[serde(default)]
+    params: Option<MosfetParams>,
+    /// Optional parasitic capacitances (Cgs, Cgd). None = no parasitic caps (default).
+    #[serde(default)]
+    parasitic_caps: Option<MosfetParasiticCaps>,
+    /// A power MOSFET's body diode, as a SPICE diode card (anode at the
+    /// source for NMOS). `None` (default) is no body diode.
+    #[serde(default)]
+    body_diode: Option<DiodeModel>,
+}
+
+#[cfg(feature = "serde")]
+impl From<MosfetFields> for Mosfet {
+    fn from(f: MosfetFields) -> Self {
+        Self {
+            params: f.params.unwrap_or_else(|| Self::default_params(f.kind)),
+            id: f.id,
+            nodes: f.nodes,
+            kind: f.kind,
+            parasitic_caps: f.parasitic_caps,
+            body_diode: f.body_diode,
+        }
+    }
 }
 
 impl Device for Mosfet {
