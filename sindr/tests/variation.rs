@@ -8,6 +8,7 @@ use sindr::measure::{Measure, Measurement, Signal, Stat};
 use sindr::variation::{
     corners, monte_carlo, Corner, Corners, Distribution, MonteCarloConfig, Parameter, Tolerance,
 };
+use sindr::Variant;
 use sindr::{solve_op, Block, Circuit, CircuitElement, Instance, SimError};
 
 fn r(id: &str, a: &str, b: &str, ohms: f64) -> CircuitElement {
@@ -224,7 +225,10 @@ fn failed_runs_are_recorded_not_fatal() {
 fn on_every_reaches_into_the_hierarchy() {
     let block = Block {
         ports: vec!["a".into(), "b".into()],
-        components: vec![r("r1", "a", "b", 10e3)],
+        body: Variant {
+            components: vec![r("r1", "a", "b", 10e3)],
+            ..Variant::default()
+        },
         ..Default::default()
     };
     let circuit = Circuit {

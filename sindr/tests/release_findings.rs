@@ -3,6 +3,7 @@
 
 #![cfg(all(feature = "library", feature = "spice"))]
 
+use sindr::Variant;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -77,14 +78,17 @@ fn naming_an_element_keeps_the_ratings_its_block_gives_it() {
     let mut c = circuit();
     let mut block = Block {
         ports: vec!["a".into()],
-        components: vec![resistor("R", "a", "gnd", 100.0)],
+        body: Variant {
+            components: vec![resistor("R", "a", "gnd", 100.0)],
+            ..Variant::default()
+        },
         ..Block::default()
     };
     let rated = Part {
         ratings: power(0.1),
         ..Part::default()
     };
-    block.parts.insert("R".into(), rated);
+    block.body.parts.insert("R".into(), rated);
     c.blocks.insert("b".into(), block);
     c.instances.push(Instance::new("X1", "b", ["in"]));
     let named = Part {
@@ -202,10 +206,13 @@ fn a_deck_leaves_out_what_is_not_fitted() {
     ];
     let mut block = Block {
         ports: vec!["a".into()],
-        components: body,
+        body: Variant {
+            components: body,
+            ..Variant::default()
+        },
         ..Block::default()
     };
-    block.when.insert("R2".into(), "0".into());
+    block.body.when.insert("R2".into(), "0".into());
     c.blocks.insert("b".into(), block);
     c.instances.push(Instance::new("X1", "b", ["in"]));
     let deck = to_netlist(&c, "t").unwrap();
@@ -264,7 +271,10 @@ fn nesting_with_no_elements_has_a_size_too() {
     for k in 0..40 {
         let child = |id| Instance::new(id, format!("b{}", k + 1), Vec::<String>::new());
         let block = Block {
-            instances: vec![child("X1"), child("X2")],
+            body: Variant {
+                instances: vec![child("X1"), child("X2")],
+                ..Variant::default()
+            },
             ..Block::default()
         };
         c.blocks.insert(format!("b{k}"), block);

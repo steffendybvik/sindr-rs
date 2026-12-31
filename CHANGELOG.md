@@ -21,12 +21,17 @@ transient that gets past a Newton failure in fewer steps.
 - `Instance` has two new fields, `params` and `nets`. A struct literal
   needs them, or `..Default::default()` (it now derives `Default`).
   `Instance::new` and the `with_` methods are unchanged.
-- `Block` and `Variant` have new fields (`params`, `bindings`, `part`,
-  `primary`, `derived`, `when`, `part_bindings`; `model_ref` on
-  `Variant`). A literal that lists every field needs
+- A block's own body is one `Variant`, `Block::body`: `block.components`
+  is `block.body.components`, and a literal writes `body: Variant {
+  components, .. }`. In JSON its fields stay on the block, so a saved
+  circuit reads as before.
+- `Variant` has no `ports`: every body has its block's. `VariantRef` is
+  gone (`Block::variant` gives `&Variant`), and so is
+  `DesignError::VariantPorts`.
+- `Block` and `Variant` have new fields (`params`, `part`, `derived`,
+  `part_bindings` on `Block`; `bindings`, `primary`, `when`, `model_ref`
+  on `Variant`). A literal that lists every field needs
   `..Default::default()`.
-- `VariantRef` is `#[non_exhaustive]` and has new fields: read it, don't
-  build it.
 
 ### Added
 
@@ -41,16 +46,18 @@ transient that gets past a Newton failure in fewer steps.
 - **Block parameters:** `Block::params` with defaults, ranges and `fixed`;
   numbers, yes-or-no flags (`BlockParam::flag`) and choices
   (`BlockParam::choice`). `Block::derived` values work out from them,
-  `Block::when` puts an element or instance in only when an expression
+  `Variant::when` puts an element or instance in only when an expression
   isn't zero, and `Binding`s and `PartBinding`s set element and part
   fields per instance (`value = "{r}"` gives `"10k"`).
   `Instance::params` sets them, as numbers or expressions of the parent's.
-- **Pins:** `Part::pins` gives each pin its package numbers and electrical
-  type (`Pin`, `PinKind`). `Instance::nets` and `Instance::named` bind
+- **Pins:** `Part::pins` gives each of the block's ports its package
+  numbers and electrical type, by name (`Pin`, `PinKind`); one that
+  isn't a port is `DesignError::UnknownPin`. `Part::kind` (`PartKind`)
+  says whether a part is a component or a module. `Instance::nets` and `Instance::named` bind
   nets by pin name. A pin left open is bound to `"~"` (`OPEN_PIN`), and one
   of type `no_connect` may be left out.
-- **Naming:** `Block::primary` and `Variant::primary` name the element
-  that takes the instance's own id (`D1`, not `D1.D`) in every variant.
+- **Naming:** `Variant::primary` names the element that takes the
+  instance's own id (`D1`, not `D1.D`) in every variant.
   A one-element part gets it without saying so.
 - **Ratings on any part:** `Part::limits` (`Limit::voltage`, `current`,
   `power`, with `with_min`) are checked by `check_ratings` on whatever the

@@ -473,7 +473,7 @@ When `inductance > 0`, the relay coil is modeled as an RL circuit in transient a
 A `Block` is a reusable definition, what `.subckt` is in SPICE. An `Instance` places one and binds its ports to the caller's nets. Inside a block a net is a port, ground, a global (`Circuit::globals`) or local to each instance. `Circuit::flatten` expands it all, naming elements and local nets with the instance path (`X1.R1`, `X1.mid`). Every analysis flattens for you.
 
 ```rust,ignore
-use sindr::{Block, Circuit, CircuitElement, Instance, Part};
+use sindr::{Block, Circuit, CircuitElement, Instance, Part, Variant};
 use sindr::element::{Resistor, VoltageSource};
 
 let r = |id: &str, a: &str, b: &str| CircuitElement::Resistor(Resistor {
@@ -495,7 +495,10 @@ circuit.blocks.insert(
     "divider".into(),
     Block {
         ports: vec!["top".into(), "out".into()],
-        components: vec![r("R1", "top", "out"), r("R2", "out", "0")],
+        body: Variant {
+            components: vec![r("R1", "top", "out"), r("R2", "out", "0")],
+            ..Variant::default()
+        },
         ..Block::default()
     },
 );
@@ -512,7 +515,7 @@ assert_eq!(ids, ["V1", "X1.R1", "X1.R2"]);
 
 The simulator ignores `Part` data, except `Part::thermal`, which heats the part's junction by the power it dissipates. `Part::ratings` holds absolute maximum `Ratings`, which `check_ratings` compares a simulation against. Empty hierarchy and part fields are left out of JSON, so a flat circuit serialises exactly as before.
 
-**Variants.** A block can hold more than one implementation of the same ports, such as an ideal supply and the real regulator circuit. The block's own body is one variant, named by `Block::base_variant` (`"base"` when unset). `Block::variants` holds the others as `Variant { ports, components, instances, parts }`. An instance picks one with `Instance::with_variant("detailed")`, or gets `Block::default_variant`. The picked body is flattened under the same instance path, so `X1.out` reads back whichever one runs. A variant whose ports differ from the block's, in name or order, is `DesignError::VariantPorts` naming the block. An unknown variant is `DesignError::UnknownVariant`. SPICE export writes the block's own body as `.subckt name` and each variant as `.subckt name_<variant>`, and each `X` line names the one its instance picked.
+**Variants.** A block can hold more than one implementation of the same ports, such as an ideal supply and the real regulator circuit. Each body is a `Variant { components, instances, parts, .. }`, and every body has the block's `ports`. The block's own is `Block::body`, named by `Block::base_variant` (`"base"` when unset), and `Block::variants` holds the others by name. In JSON the block's own body's fields sit in the block's object. An instance picks one with `Instance::with_variant("detailed")`, or gets `Block::default_variant`. The picked body is flattened under the same instance path, so `X1.out` reads back whichever one runs. An unknown variant is `DesignError::UnknownVariant`. SPICE export writes the block's own body as `.subckt name` and each variant as `.subckt name_<variant>`, and each `X` line names the one its instance picked.
 
 ## Parts and modules from files
 
@@ -545,7 +548,7 @@ circuit.place(&library, Instance::new("R1", "R-0603", ["in", "out"]).with_param(
 let report = check_ratings(&circuit, &solve_op(&circuit)?)?;
 ```
 
-`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. A pin left open is `"~"`. The file format is in the `sindr::library` docs. It is experimental, so a later release may change it; `cargo run --example part_library` is a worked example.
+`Circuit::place` copies the block in, so the circuit then stands on its own, in JSON too. A part can also have limits on its pins (a voltage between two, the current into one, its whole dissipation), a thermal path that heats everything in it as one junction, several variants of its body, and a vendor's `.subckt` as one of them, by reference. `check_ratings` checks it whatever it is made of, and one with nothing to check is unverified, never a pass. A pin left open is `"~"`. In the loaded block, `Block::ports` are the pins in order, `Part::pins` gives each one's package numbers and type by name, and `Part::kind` says whether it is a component or a module. The file format is in the `sindr::library` docs. It is experimental, so a later release may change it; `cargo run --example part_library` is a worked example.
 
 ## Reading results
 

@@ -41,7 +41,7 @@
 //!   those whose keys are names (`params`, `nets`, `fields`).
 //! - A pin is a name, or `{ name, numbers, type }`: the datasheet's
 //!   numbers that carry it (a tab is a second number on its pin) and its
-//!   electrical type ([`PinKind`](crate::design::PinKind)). The names are
+//!   electrical type ([`PinKind`]). The names are
 //!   the block's ports. An instance in a module binds nets by position
 //!   (`nodes = [...]`) or by pin name (`nets = { VIN = "vbus" }`). A
 //!   pin left open is `"~"` (`GPIO1 = "~"`); by name, one of type
@@ -94,7 +94,8 @@ use serde::Deserialize;
 use crate::circuit::{Circuit, CircuitElement};
 use crate::design::{
     check_params, Binding, Block, BlockParam, Instance, Limit, LimitKind, ModelRef, ModelSource,
-    ParamValue, Part, PartBinding, Pin, Provenance, Ratings, Resolved, Scope, Variant,
+    ParamValue, Part, PartBinding, PartKind, Pin, PinKind, Provenance, Ratings, Resolved, Scope,
+    Variant,
 };
 use crate::import::ImportWarning;
 
@@ -203,17 +204,25 @@ struct File {
 #[serde(untagged)]
 enum PinFile {
     Name(String),
-    Full(Pin),
+    Full(PinTable),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinTable {
+    name: String,
+    #[serde(default)]
+    numbers: Vec<String>,
+    #[serde(default, rename = "type")]
+    kind: PinKind,
 }
 
 impl PinFile {
-    fn into_pin(self) -> Pin {
+    /// The pin's name, and its data when the file gave any.
+    fn into_pin(self) -> (String, Option<Pin>) {
         match self {
-            PinFile::Name(name) => Pin {
-                name,
-                ..Pin::default()
-            },
-            PinFile::Full(pin) => pin,
+            PinFile::Name(name) => (name, None),
+            PinFile::Full(t) => (t.name, Some(Pin::new(t.numbers, t.kind))),
         }
     }
 }
@@ -350,20 +359,6 @@ struct InstanceFile {
     when: Option<String>,
 }
 
-/// A body read from a file: elements, with the fields that were
-/// expressions as bindings.
-#[derive(Default)]
-struct Body {
-    components: Vec<CircuitElement>,
-    instances: Vec<Instance>,
-    parts: BTreeMap<String, Part>,
-    bindings: Vec<Binding>,
-    provenance: Option<Provenance>,
-    primary: Option<String>,
-    when: BTreeMap<String, String>,
-    model_ref: Option<ModelRef>,
-}
-
 impl Library {
     /// An empty library.
     pub fn new() -> Self {
@@ -414,21 +409,22 @@ impl Library {
         }
         // Names alone (`pins = ["A", "K"]`) are ports, not physical pins.
         let physical = header.pins.iter().any(|p| matches!(p, PinFile::Full(_)));
-        let pins: Vec<Pin> = header.pins.into_iter().map(PinFile::into_pin).collect();
-        let mut names = std::collections::HashSet::new();
+        let mut ports = Vec::new();
+        let mut pins = BTreeMap::new();
         let mut numbers = std::collections::HashSet::new();
-        for pin in &pins {
-            if pin.name.is_empty() || !names.insert(pin.name.as_str()) {
-                return Err(invalid(format!(
-                    "pin `{}` is empty or named twice",
-                    pin.name
-                )));
+        for (name, pin) in header.pins.into_iter().map(PinFile::into_pin) {
+            if name.is_empty() || ports.contains(&name) {
+                return Err(invalid(format!("pin `{name}` is empty or named twice")));
             }
-            if let Some(n) = pin.numbers.iter().find(|n| !numbers.insert(n.as_str())) {
+            let pin = pin.unwrap_or_default();
+            if let Some(n) = pin.numbers.iter().find(|n| !numbers.insert((*n).clone())) {
                 return Err(invalid(format!("pin number `{n}` is on two pins")));
             }
+            if physical {
+                pins.insert(name.clone(), pin);
+            }
+            ports.push(name);
         }
-        let ports: Vec<String> = pins.iter().map(|p| p.name.clone()).collect();
         let mut limits = Vec::new();
         for l in header.limits {
             let mut limit = match l.kind {
@@ -522,7 +518,7 @@ impl Library {
         }
         // A part that is one element in every variant, naming no primary,
         // has that element as its primary: `D1`, not `D1.D`.
-        let one = |b: &Body| b.components.len() == 1 && b.instances.is_empty();
+        let one = |b: &Variant| b.components.len() == 1 && b.instances.is_empty();
         if is_part
             && one(&own)
             && variants.values().all(one)
@@ -586,52 +582,28 @@ impl Library {
         if let Some(d) = header.datasheet {
             fields.entry("datasheet".into()).or_insert(d);
         }
-        if !is_part {
-            fields
-                .entry("kind".into())
-                .or_insert_with(|| "module".into());
-        }
         let block = Block {
             ports: ports.clone(),
-            components: own.components,
-            instances: own.instances,
-            parts: own.parts,
-            bindings: own.bindings,
-            provenance: own.provenance,
-            primary: own.primary,
+            body: own,
             base_variant,
             default_variant,
             params: file.params,
-            variants: variants
-                .into_iter()
-                .map(|(k, b)| {
-                    (
-                        k,
-                        Variant {
-                            ports: ports.clone(),
-                            components: b.components,
-                            instances: b.instances,
-                            parts: b.parts,
-                            bindings: b.bindings,
-                            provenance: b.provenance,
-                            primary: b.primary,
-                            when: b.when,
-                            model_ref: b.model_ref,
-                        },
-                    )
-                })
-                .collect(),
+            variants,
             derived: file.derived,
-            when: own.when,
             part_bindings,
             part: Some(Part {
+                kind: if is_part {
+                    PartKind::Component
+                } else {
+                    PartKind::Module
+                },
                 value,
                 symbol: header.symbol,
                 footprint: header.footprint,
                 fields,
                 ratings,
                 thermal,
-                pins: if physical { pins } else { Vec::new() },
+                pins,
                 limits,
                 ..Part::default()
             }),
@@ -706,7 +678,7 @@ impl Library {
     /// Where `name`'s variant `variant` (its own body included) came
     /// from, when its file says.
     pub fn provenance(&self, name: &str, variant: &str) -> Option<&Provenance> {
-        self.blocks.get(name)?.variant(variant)?.provenance
+        self.blocks.get(name)?.variant(variant)?.provenance.as_ref()
     }
 }
 
@@ -805,9 +777,27 @@ fn read_body(
     instances: Vec<InstanceFile>,
     parts: BTreeMap<String, toml::Value>,
     defaults: &Scope,
-) -> Result<Body, String> {
-    let mut body = Body::default();
-    for (id, part) in parts {
+) -> Result<Variant, String> {
+    let mut body = Variant::default();
+    for (id, mut part) in parts {
+        // A file lists pins as the header does; a `Part` keys them by name.
+        if let Some(list) = part.get_mut("pins").and_then(toml::Value::as_array_mut) {
+            let mut by_name = toml::Table::new();
+            for pin in std::mem::take(list) {
+                let (name, rest) = match pin {
+                    toml::Value::String(name) => (name, toml::Table::new()),
+                    toml::Value::Table(mut t) => match t.remove("name") {
+                        Some(toml::Value::String(name)) => (name, t),
+                        _ => return Err(format!("[parts.{id}] has a pin with no name")),
+                    },
+                    _ => return Err(format!("[parts.{id}] has a pin that isn't a name or table")),
+                };
+                if by_name.insert(name.clone(), rest.into()).is_some() {
+                    return Err(format!("[parts.{id}] names pin `{name}` twice"));
+                }
+            }
+            part["pins"] = by_name.into();
+        }
         let part = read_checked(part).map_err(|e| format!("[parts.{id}] {e}"))?;
         body.parts.insert(id, part);
     }
@@ -1037,7 +1027,7 @@ impl Circuit {
                 .get(&name)
                 .ok_or_else(|| LibraryError::Unknown(name.clone()))?
                 .clone();
-            todo.extend(block.instances.iter().map(|i| i.block.clone()));
+            todo.extend(block.body.instances.iter().map(|i| i.block.clone()));
             for v in block.variants.values() {
                 todo.extend(v.instances.iter().map(|i| i.block.clone()));
             }
@@ -1056,10 +1046,9 @@ impl Circuit {
             if !picks.insert((i.block.clone(), vname.clone())) {
                 continue;
             }
-            // A named variant replaces the block's own body.
-            match block.variants.get(&vname) {
-                Some(v) => stack.extend(v.instances.iter().cloned()),
-                None => stack.extend(block.instances.iter().cloned()),
+            // The picked body only: a named variant replaces the block's own.
+            if let Some(v) = block.variant(&vname) {
+                stack.extend(v.instances.iter().cloned());
             }
         }
         let top_variant = needed[&instance.block]
@@ -1069,17 +1058,17 @@ impl Circuit {
         let mut globals: Vec<ModelGlobal> = Vec::new();
         let mut warnings = Vec::new();
         for (name, vname) in &picks {
-            let Some(v) = needed.get_mut(name).and_then(|b| b.variants.get_mut(vname)) else {
+            let Some(b) = needed.get_mut(name) else {
                 continue;
             };
-            let Some(m) = v
-                .model_ref
-                .clone()
-                .filter(|_| v.components.is_empty() && v.instances.is_empty())
-            else {
+            let ports = b.ports.clone();
+            let Some(v) = b.variant_mut(vname) else {
                 continue;
             };
-            match self.read_model(library, name, vname, &m, &v.ports) {
+            let Some(m) = v.model_ref.clone().filter(|_| v.is_unloaded()) else {
+                continue;
+            };
+            match self.read_model(library, name, vname, &m, &ports) {
                 Ok(read) => {
                     v.components = read.components;
                     v.instances = read.instances;
@@ -1100,8 +1089,8 @@ impl Circuit {
                     let loaded = self
                         .blocks
                         .get(name)
-                        .and_then(|b| b.variants.get(vname))
-                        .is_some_and(|v| !(v.components.is_empty() && v.instances.is_empty()));
+                        .and_then(|b| b.variant(vname))
+                        .is_some_and(|v| !v.is_unloaded());
                     if !loaded {
                         return Err(LibraryError::Model {
                             name: name.clone(),
@@ -1210,7 +1199,7 @@ impl Circuit {
             .blocks
             .into_iter()
             .map(|(name, mut b)| {
-                for i in &mut b.instances {
+                for i in &mut b.body.instances {
                     i.block = format!("{prefix}{}", i.block);
                 }
                 (format!("{prefix}{name}"), b)
@@ -1266,7 +1255,7 @@ impl Circuit {
         });
 
         // A port with no part pin leaks to ground, as an open IC pin does.
-        let mut components = top.components;
+        let mut components = top.body.components;
         let ground = if pins.contains(&self.ground_node) {
             format!("{SHARED_NET}{}", self.ground_node)
         } else {
@@ -1289,7 +1278,7 @@ impl Circuit {
         }
         Ok(ReadModel {
             components,
-            instances: top.instances,
+            instances: top.body.instances,
             blocks,
             globals: model.globals,
             warnings,
@@ -1312,12 +1301,15 @@ impl Circuit {
 /// Gives each vendor model `block` has only by reference the body `from`
 /// read for the same reference.
 fn take_models(block: &mut Block, from: &Block) {
-    for (name, v) in &mut block.variants {
-        let Some(read) = from.variants.get(name) else {
+    let names: Vec<String> = std::iter::once(block.base_variant_name())
+        .chain(block.variants.keys().map(String::as_str))
+        .map(String::from)
+        .collect();
+    for name in names {
+        let (Some(v), Some(read)) = (block.variant_mut(&name), from.variant(&name)) else {
             continue;
         };
-        let unread = v.components.is_empty() && v.instances.is_empty();
-        if unread && v.model_ref.is_some() && v.model_ref == read.model_ref {
+        if v.is_unloaded() && v.model_ref == read.model_ref {
             v.components.clone_from(&read.components);
             v.instances.clone_from(&read.instances);
         }
@@ -1365,7 +1357,7 @@ impl ModelGlobal {
                         .any(|n| *n == self.net)
                 })
         };
-        (uses(&block.components, &block.instances) && !declared(name))
+        (uses(&block.body.components, &block.body.instances) && !declared(name))
             || block.variants.iter().any(|(vname, v)| {
                 uses(&v.components, &v.instances) && !declared(&format!("{name}:{vname}:"))
             })

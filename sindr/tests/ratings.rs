@@ -4,6 +4,7 @@ use sindr::element::{
     Bjt, Capacitor, Crystal, Diode, Igbt, Inductor, Led, Mosfet, Resistor, SchottkyDiode, Varactor,
     VoltageSource, ZenerDiode,
 };
+use sindr::Variant;
 use sindr::{
     check_ratings, solve_circuit, solve_transient, BjtKind, Block, Circuit, CircuitElement,
     Instance, Part, RatingKind, RatingStatus, Ratings, TransientConfig, TransientStart, Waveform,
@@ -582,15 +583,18 @@ fn bjt_terminal_ratings() {
 fn ratings_inside_blocks_follow_the_flattened_names() {
     let block = Block {
         ports: vec!["top".into(), "bot".into()],
-        components: vec![res("R1", "top", "bot", 100.0)],
-        parts: [(
-            "R1".to_string(),
-            rated(Ratings {
-                power: Some(0.125),
-                ..Ratings::default()
-            }),
-        )]
-        .into(),
+        body: Variant {
+            components: vec![res("R1", "top", "bot", 100.0)],
+            parts: [(
+                "R1".to_string(),
+                rated(Ratings {
+                    power: Some(0.125),
+                    ..Ratings::default()
+                }),
+            )]
+            .into(),
+            ..Variant::default()
+        },
         ..Block::default()
     };
     let mut c = Circuit::new("0", vec![vsrc("V1", "a", "0", 12.0)]);
@@ -611,11 +615,17 @@ fn ratings_round_trip_through_json() {
         ..Ratings::default()
     });
     let json = serde_json::to_string(&part).unwrap();
-    assert_eq!(json, r#"{"ratings":{"vds":60.0,"id":0.2}}"#);
+    assert_eq!(
+        json,
+        r#"{"kind":"component","ratings":{"vds":60.0,"id":0.2}}"#
+    );
     let back: Part = serde_json::from_str(&json).unwrap();
     assert_eq!(back, part);
-    // A part with no ratings serialises as before.
-    assert_eq!(serde_json::to_string(&Part::default()).unwrap(), "{}");
+    // A part with no ratings writes only its kind.
+    assert_eq!(
+        serde_json::to_string(&Part::default()).unwrap(),
+        r#"{"kind":"component"}"#
+    );
 }
 
 #[test]

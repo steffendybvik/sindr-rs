@@ -127,7 +127,7 @@ pub(super) fn place(
     let blocks = blocks
         .into_iter()
         .map(|(name, mut block)| {
-            for instance in &mut block.instances {
+            for instance in &mut block.body.instances {
                 instance.block = rename(&instance.block);
             }
             (rename(&name), block)
@@ -317,7 +317,7 @@ pub(crate) fn free_name(net: &str, taken: impl Fn(&str) -> bool) -> String {
 /// nodes, control nodes and expression nodes, and its instances' nodes.
 pub(crate) fn for_each_net(block: &mut Block, mut f: impl FnMut(&mut String)) {
     block.ports.iter_mut().for_each(&mut f);
-    for element in &mut block.components {
+    for element in &mut block.body.components {
         element.nodes_mut().iter_mut().for_each(|n| f(n.name_mut()));
         if let Some(control) = element.control_nodes_mut() {
             control.iter_mut().for_each(|n| f(n.name_mut()));
@@ -333,7 +333,7 @@ pub(crate) fn for_each_net(block: &mut Block, mut f: impl FnMut(&mut String)) {
             );
         }
     }
-    for instance in &mut block.instances {
+    for instance in &mut block.body.instances {
         instance.nodes.iter_mut().for_each(&mut f);
     }
 }

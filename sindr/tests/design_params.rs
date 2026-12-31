@@ -1,6 +1,7 @@
 //! Block parameters, bindings, pins and limits through the Rust API: the
 //! refusals and builders the part files in `library.rs` don't reach.
 
+use sindr::Variant;
 use std::collections::BTreeMap;
 
 use sindr::design::{
@@ -26,7 +27,10 @@ fn placed(
 ) -> Circuit {
     let mut block = Block {
         ports: vec!["A".into(), "B".into()],
-        components: vec![resistor("R", "A", "B")],
+        body: Variant {
+            components: vec![resistor("R", "A", "B")],
+            ..Variant::default()
+        },
         params,
         ..Block::default()
     };
@@ -67,8 +71,8 @@ fn builders_make_the_declarations_they_say() {
     let c = BlockParam::choice("a", ["a", "b"]);
     assert_eq!(c.default, expr("a"));
     assert_eq!(c.choices, ["a", "b"]);
-    let p = Pin::new("VOUT", ["2", "4"], PinKind::Passive);
-    assert_eq!((p.name.as_str(), p.numbers.len()), ("VOUT", 2));
+    let p = Pin::new(["2", "4"], PinKind::Passive);
+    assert_eq!(p.numbers.len(), 2);
 }
 
 #[test]
@@ -80,11 +84,11 @@ fn choices_and_flags_drive_bindings_and_presence() {
         ("k", BlockParam::new(1.0)),
     ]);
     let tweak = |b: &mut Block| {
-        b.components.push(resistor("R2", "A", "B"));
+        b.body.components.push(resistor("R2", "A", "B"));
         b.derived.insert("r".into(), "{k * 2k}".into());
         b.derived.insert("label".into(), "size".into());
-        b.bindings.push(Binding::new("R", "resistance", "r"));
-        b.when.insert("R2".into(), "fit".into());
+        b.body.bindings.push(Binding::new("R", "resistance", "r"));
+        b.body.when.insert("R2".into(), "fit".into());
     };
     let c = placed(decl.clone(), &[], tweak);
     assert_eq!(resistance(&c, "X1.R"), 2e3);
@@ -176,15 +180,17 @@ fn bad_bindings_and_conditions_are_refused() {
         // `waveform` is empty on a DC source: setting inside it makes a
         // table the source then refuses.
         |b| {
-            b.components
+            b.body
+                .components
                 .push(VoltageSource::dc("V", ["A", "B"], 1.0).into());
-            b.bindings.push(Binding::new("V", "waveform.x", "k"));
+            b.body.bindings.push(Binding::new("V", "waveform.x", "k"));
         },
-        |b| b.bindings.push(Binding::new("RX", "resistance", "k")),
-        |b| b.bindings.push(Binding::new("R", "id", "k")),
-        |b| b.bindings.push(Binding::new("R", "resistance.x", "k")),
+        |b| b.body.bindings.push(Binding::new("RX", "resistance", "k")),
+        |b| b.body.bindings.push(Binding::new("R", "id", "k")),
+        |b| b.body.bindings.push(Binding::new("R", "resistance.x", "k")),
         |b| {
-            b.when
+            b.body
+                .when
                 .insert("R".into(), "nope +".into())
                 .map(drop)
                 .unwrap_or(())
@@ -222,7 +228,10 @@ fn an_instance_inside_is_left_out_when_its_condition_is_zero() {
         "leaf".into(),
         Block {
             ports: vec!["A".into()],
-            components: vec![resistor("R", "A", "0")],
+            body: Variant {
+                components: vec![resistor("R", "A", "0")],
+                ..Variant::default()
+            },
             ..Block::default()
         },
     );
@@ -230,9 +239,12 @@ fn an_instance_inside_is_left_out_when_its_condition_is_zero() {
         "B".into(),
         Block {
             ports: vec!["A".into()],
+            body: Variant {
+                instances: vec![Instance::new("X2", "leaf", ["A"])],
+                when: [("X2".to_string(), "fit".to_string())].into(),
+                ..Variant::default()
+            },
             params: params(&[("fit", BlockParam::flag(false))]),
-            instances: vec![Instance::new("X2", "leaf", ["A"])],
-            when: [("X2".to_string(), "fit".to_string())].into(),
             ..Block::default()
         },
     );
@@ -248,7 +260,10 @@ fn a_choice_passes_down_from_its_parent() {
         "leaf".into(),
         Block {
             ports: vec!["A".into()],
-            components: vec![resistor("R", "A", "0")],
+            body: Variant {
+                components: vec![resistor("R", "A", "0")],
+                ..Variant::default()
+            },
             params: params(&[("size", size())]),
             ..Block::default()
         },
@@ -259,8 +274,11 @@ fn a_choice_passes_down_from_its_parent() {
         "B".into(),
         Block {
             ports: vec!["A".into()],
+            body: Variant {
+                instances: vec![child],
+                ..Variant::default()
+            },
             params: params(&[("size", size())]),
-            instances: vec![child],
             ..Block::default()
         },
     );
@@ -332,7 +350,10 @@ fn a_heated_part_of_two_elements_checks_its_junction() {
         "HOT".into(),
         Block {
             ports: vec!["A".into(), "B".into()],
-            components: vec![resistor("R1", "A", "m"), resistor("R2", "m", "B")],
+            body: Variant {
+                components: vec![resistor("R1", "A", "m"), resistor("R2", "m", "B")],
+                ..Variant::default()
+            },
             part: Some(Part {
                 ratings: Ratings {
                     tj_max: Some(398.15),
@@ -407,10 +428,13 @@ fn power_a_part_passes_on_doesnt_heat_it() {
         "SELF".into(),
         Block {
             ports: vec!["A".into()],
-            components: vec![
-                VoltageSource::dc("V", ["A", "0"], 5.0).into(),
-                resistor("R", "A", "0"),
-            ],
+            body: Variant {
+                components: vec![
+                    VoltageSource::dc("V", ["A", "0"], 5.0).into(),
+                    resistor("R", "A", "0"),
+                ],
+                ..Variant::default()
+            },
             part: Some(Part {
                 thermal: Some(Thermal {
                     rth_ja: Some(50.0),
